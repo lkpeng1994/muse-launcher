@@ -17,6 +17,7 @@ import java.util.Collections;
 /** 每账号 pinned shortcut；独立令牌允许 Release 安全打开账号，不开放调试操作。 */
 final class ShortcutsHelper {
     static final String EXTRA_ACCOUNT = "shortcut_account";
+    static final String EXTRA_POOL = "shortcut_pool";
     static final String EXTRA_TOKEN = "shortcut_token";
 
     private ShortcutsHelper() {
@@ -40,8 +41,29 @@ final class ShortcutsHelper {
                 && a.shortcutToken.equals(token) ? a : null;
     }
 
+    static Intent launchPoolIntent(Context c, MergedPoolStore.MergedAccountPool pool) {
+        return new Intent(c, MainActivity.class)
+                .setAction(Intent.ACTION_VIEW)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra(EXTRA_POOL, pool.id)
+                .putExtra(EXTRA_TOKEN, pool.shortcutToken);
+    }
+
+    static MergedPoolStore.MergedAccountPool resolvePool(MergedPoolStore poolStore, Intent i) {
+        if (!isPoolShortcutIntent(i) || poolStore == null) return null;
+        String poolId = i.getStringExtra(EXTRA_POOL);
+        String token = i.getStringExtra(EXTRA_TOKEN);
+        if (poolId == null || poolId.isEmpty() || token == null || token.isEmpty()) return null;
+        MergedPoolStore.MergedAccountPool p = poolStore.getPool(poolId);
+        return p != null && p.shortcutToken != null && p.shortcutToken.equals(token) ? p : null;
+    }
+
+    static boolean isPoolShortcutIntent(Intent i) {
+        return i != null && i.hasExtra(EXTRA_POOL);
+    }
+
     static boolean isShortcutIntent(Intent i) {
-        return i != null && i.hasExtra(EXTRA_ACCOUNT);
+        return i != null && (i.hasExtra(EXTRA_ACCOUNT) || i.hasExtra(EXTRA_POOL));
     }
 
     /** true 仅代表系统接受请求；是否固定由用户确认，已有 ID 必须显式更新。 */
@@ -97,6 +119,76 @@ final class ShortcutsHelper {
         Account a = new AccountsStore(c).findById(id);
         if (a == null || a.shortcutToken == null) disable(c, id);
         else refresh(c, a, AvatarStore.shortcutIcon(c, a));
+    }
+
+    static boolean pinPool(Context c, MergedPoolStore.MergedAccountPool pool, Bitmap icon) {
+        if (pool == null || pool.shortcutToken == null || pool.shortcutToken.isEmpty()) return false;
+        try {
+            if (!ShortcutManagerCompat.isRequestPinShortcutSupported(c)) return false;
+            if (!refreshPool(c, pool, icon)) return false;
+            Intent callback = new Intent(c, ShortcutPinnedReceiver.class)
+                    .setAction(c.getPackageName() + ".SHORTCUT_PINNED_POOL." + pool.id)
+                    .putExtra(EXTRA_POOL, pool.id);
+            PendingIntent pending = PendingIntent.getBroadcast(c, Math.abs(pool.id.hashCode()), callback,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            return ShortcutManagerCompat.requestPinShortcut(c, poolInfo(c, pool, icon),
+                    pending.getIntentSender());
+        } catch (RuntimeException e) {
+            Log.w("MuseShortcut", "pinPool failed: " + e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    static void disablePool(Context c, String poolId) {
+        if (poolId == null || poolId.isEmpty()) return;
+        try {
+            ShortcutManagerCompat.disableShortcuts(c, Collections.singletonList("pool_" + poolId),
+                    c.getString(R.string.toast_shortcut_invalid));
+        } catch (RuntimeException e) {
+            Log.w("MuseShortcut", "disablePool failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    static boolean refreshPool(Context c, MergedPoolStore.MergedAccountPool pool, Bitmap icon) {
+        if (pool == null) return false;
+        try {
+            ShortcutManager manager = c.getSystemService(ShortcutManager.class);
+            if (manager == null) return true;
+            String id = "pool_" + pool.id;
+            for (ShortcutInfo pinned : manager.getPinnedShortcuts()) {
+                if (!id.equals(pinned.getId())) continue;
+                if (!pinned.isEnabled())
+                    manager.enableShortcuts(Collections.singletonList(id));
+                return ShortcutManagerCompat.updateShortcuts(c,
+                        Collections.singletonList(poolInfo(c, pool, icon)));
+            }
+            return true;
+        } catch (RuntimeException e) {
+            Log.w("MuseShortcut", "refreshPool failed: " + e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    static void onPoolPinned(Context c, String poolId) {
+        try {
+            MergedPoolStore ps = new MergedPoolStore(new java.io.File(c.getFilesDir(), "merged_pools"));
+            MergedPoolStore.MergedAccountPool pool = ps.getPool(poolId);
+            if (pool == null || pool.shortcutToken == null || pool.shortcutToken.isEmpty()) {
+                disablePool(c, poolId);
+            } else {
+                AccountsStore accs = new AccountsStore(c);
+                Account fb = accs.findById(pool.activeAccountId);
+                refreshPool(c, pool, AvatarStore.poolShortcutIcon(c, pool, fb));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static ShortcutInfoCompat poolInfo(Context c, MergedPoolStore.MergedAccountPool pool, Bitmap icon) {
+        ShortcutInfoCompat.Builder builder = new ShortcutInfoCompat.Builder(c, "pool_" + pool.id)
+                .setShortLabel(pool.name).setLongLabel(pool.name).setIntent(launchPoolIntent(c, pool));
+        if (icon != null) builder.setIcon(IconCompat.createWithBitmap(icon));
+        return builder.build();
     }
 
     private static ShortcutInfoCompat info(Context c, Account a, Bitmap icon) {

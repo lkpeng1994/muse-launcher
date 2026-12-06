@@ -43,6 +43,11 @@ public class AccountConfigActivity extends AppCompatActivity {
 
     private AccountsStore store;
     private Account account;
+    private MergedPoolStore poolStore;
+    private MergedPoolStore.MergedAccountPool pool;
+    private boolean isPoolMode;
+    private String initialPoolProxy = "";
+    private String initialPoolAvatar = "";
 
     private android.widget.FrameLayout tileFrame;
     private TextView avatarStatus;
@@ -83,11 +88,26 @@ public class AccountConfigActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_config);
 
-        long id = getIntent().getLongExtra("account_id", -1L);
-        account = store.findById(id);
-        if (account == null) {
-            finish();
-            return;
+        String poolId = getIntent().getStringExtra("pool_id");
+        if (poolId != null && !poolId.isEmpty()) {
+            isPoolMode = true;
+            try {
+                poolStore = new MergedPoolStore(new java.io.File(getFilesDir(), "merged_pools"));
+                pool = poolStore.getPool(poolId);
+            } catch (Exception ignored) {
+                pool = null;
+            }
+            if (pool == null) {
+                finish();
+                return;
+            }
+        } else {
+            long id = getIntent().getLongExtra("account_id", -1L);
+            account = store.findById(id);
+            if (account == null) {
+                finish();
+                return;
+            }
         }
 
         tileFrame = findViewById(R.id.cfgTile);
@@ -121,10 +141,24 @@ public class AccountConfigActivity extends AppCompatActivity {
         });
         findViewById(R.id.cfgShortcut).setOnClickListener(v -> createShortcut());
 
-        avatarInput.setText(account.avatar);
-        nameInput.setText(account.name);
-        proxyInput.setText(account.proxy);
-        tagsInput.setText(TextUtils.join(", ", account.tags));
+        if (isPoolMode) {
+            Account activeMember = store.findById(pool.activeAccountId);
+            String initAvatar = pool.avatar != null && !pool.avatar.isEmpty()
+                    ? pool.avatar : (activeMember != null ? activeMember.avatar : "m");
+            String initProxy = pool.proxy != null && !pool.proxy.isEmpty()
+                    ? pool.proxy : (activeMember != null && activeMember.proxy != null ? activeMember.proxy : "");
+            initialPoolAvatar = AvatarTile.normalize(initAvatar);
+            initialPoolProxy = initProxy;
+            avatarInput.setText(initAvatar);
+            nameInput.setText(pool.name);
+            proxyInput.setText(initProxy);
+            tagsInput.setText(TextUtils.join(", ", pool.tags));
+        } else {
+            avatarInput.setText(account.avatar);
+            nameInput.setText(account.name);
+            proxyInput.setText(account.proxy);
+            tagsInput.setText(TextUtils.join(", ", account.tags));
+        }
         if (savedInstanceState != null) {
             pendingPng = savedInstanceState.getByteArray("avatar_png");
             pendingPreview = pendingPng != null
@@ -193,8 +227,12 @@ public class AccountConfigActivity extends AppCompatActivity {
     /** 预览磁贴：图片头像（新选草稿优先）优先，否则文字实时预览（按字宽自动缩放） */
     private void updateTile() {
         Bitmap bmp = pendingPreview;
-        if (bmp == null && !pendingClear && account.hasImage) {
-            bmp = AvatarStore.load(this, account.id);
+        if (bmp == null && !pendingClear) {
+            if (isPoolMode) {
+                if (pool != null && pool.hasImage) bmp = AvatarStore.loadPool(this, pool.id);
+            } else if (account != null && account.hasImage) {
+                bmp = AvatarStore.load(this, account.id);
+            }
         }
         tileFrame.removeAllViews();
         if (bmp != null) {
@@ -260,14 +298,31 @@ public class AccountConfigActivity extends AppCompatActivity {
         if (importing) return;
         if (hasUnsavedChanges()) {
             if (!persist()) return;
-        } else if (!refreshAccount()) {
+        } else if (!refreshTarget()) {
+            return;
+        }
+        if (isPoolMode) {
+            if (pool.shortcutToken == null || pool.shortcutToken.isEmpty()) {
+                pool.shortcutToken = UUID.randomUUID().toString();
+                if (!poolStore.updatePoolConfig(pool.id, pool.name, pool.avatar, pool.hasImage,
+                        pool.proxy, pool.forceProxy, pool.tags, pool.shortcutToken)) {
+                    Toast.makeText(this, R.string.toast_config_save_failed, Toast.LENGTH_SHORT).show();
+                    refreshTarget();
+                    return;
+                }
+            }
+            Account fb = store.findById(pool.activeAccountId);
+            boolean ok = ShortcutsHelper.pinPool(this, pool, AvatarStore.poolShortcutIcon(this, pool, fb));
+            Toast.makeText(this,
+                    ok ? R.string.toast_shortcut_requested : R.string.toast_shortcut_unsupported,
+                    Toast.LENGTH_SHORT).show();
             return;
         }
         if (account.shortcutToken == null) {
             account.shortcutToken = UUID.randomUUID().toString();
             if (!store.save()) {
                 Toast.makeText(this, R.string.toast_config_save_failed, Toast.LENGTH_SHORT).show();
-                refreshAccount();
+                refreshTarget();
                 return;
             }
         }
@@ -279,6 +334,20 @@ public class AccountConfigActivity extends AppCompatActivity {
 
     private boolean hasUnsavedChanges() {
         if (pendingPng != null || pendingClear) return true;
+        if (isPoolMode) {
+            if (pool == null) return false;
+            String avatar = AvatarTile.normalize(avatarInput.getText().toString());
+            if (!TextUtils.equals(avatar, initialPoolAvatar)) return true;
+            String name = nameInput.getText().toString().trim();
+            if (!name.isEmpty()) {
+                String clipped = name.length() > 24 ? name.substring(0, 24) : name;
+                if (!TextUtils.equals(clipped, pool.name)) return true;
+            }
+            String proxy = proxyInput.getText().toString().trim();
+            if (!TextUtils.equals(proxy, initialPoolProxy)) return true;
+            String tags = TextUtils.join(", ", pool.tags);
+            return !TextUtils.equals(tagsInput.getText().toString().trim(), tags);
+        }
         if (account == null) return false;
         String avatar = AvatarTile.normalize(avatarInput.getText().toString());
         if (!TextUtils.equals(avatar, account.avatar)) return true;
@@ -293,13 +362,22 @@ public class AccountConfigActivity extends AppCompatActivity {
         return !TextUtils.equals(tagsInput.getText().toString().trim(), tags);
     }
 
-    /**
-     * 写盘前重载磁盘最新数据并重取本账号引用：本页持有独立 store 快照，
-     * 直接整量 save 会用陈旧数据覆盖主界面期间的改动（甚至复活已删除账号）。
-     * 返回 false 表示账号已被删除，直接放弃本次写入。
-     */
-    private boolean refreshAccount() {
+    private boolean refreshTarget() {
         store.reload();
+        if (isPoolMode) {
+            if (poolStore == null || pool == null) {
+                finish();
+                return false;
+            }
+            poolStore.reload();
+            MergedPoolStore.MergedAccountPool fresh = poolStore.getPool(pool.id);
+            if (fresh == null) {
+                finish();
+                return false;
+            }
+            pool = fresh;
+            return true;
+        }
         Account fresh = store.findById(account.id);
         if (fresh == null) {
             finish();
@@ -319,7 +397,70 @@ public class AccountConfigActivity extends AppCompatActivity {
 
     /** 图片先原子写入，元数据失败时恢复旧图片；只有两者成功才清除草稿。 */
     private boolean persist() {
-        if (importing || !refreshAccount()) return false;
+        if (importing || !refreshTarget()) return false;
+        List<String> tags = new ArrayList<>();
+        for (String t : tagsInput.getText().toString().split("[,，]")) {
+            String tag = t.trim();
+            if (!tag.isEmpty()) tags.add(tag.length() > 8 ? tag.substring(0, 8) : tag);
+        }
+        String proxy = proxyInput.getText().toString().trim();
+        String avatar = AvatarTile.normalize(avatarInput.getText().toString());
+        String name = nameInput.getText().toString().trim();
+
+        if (isPoolMode) {
+            byte[] previousImage = null;
+            boolean nextHasImage = pool.hasImage;
+            if (pendingPng != null) {
+                previousImage = AvatarStore.savedPoolBytes(this, pool.id);
+                if (pool.hasImage && previousImage == null
+                        || !AvatarStore.persistPool(this, pool.id, pendingPng)) {
+                    Toast.makeText(this, R.string.toast_avatar_save_failed, Toast.LENGTH_SHORT).show();
+                    return false;
+                }
+                nextHasImage = true;
+            } else if (pendingClear) {
+                nextHasImage = false;
+            }
+            String nextName = name.isEmpty() ? pool.name : (name.length() > 24 ? name.substring(0, 24) : name);
+            boolean proxyChanged = !TextUtils.equals(proxy, initialPoolProxy);
+            String savedPoolProxy = proxyChanged ? proxy : (pool.proxy != null ? pool.proxy : "");
+            String savedPoolAvatar = TextUtils.equals(avatar, initialPoolAvatar) && (pool.avatar == null || pool.avatar.isEmpty())
+                    ? "" : avatar;
+            if (!poolStore.updatePoolConfig(pool.id, nextName, savedPoolAvatar, nextHasImage, savedPoolProxy, pool.forceProxy, tags, pool.shortcutToken)) {
+                if (pendingPng != null) {
+                    if (previousImage != null) AvatarStore.persistPool(this, pool.id, previousImage);
+                    else AvatarStore.clearPool(this, pool.id);
+                }
+                Toast.makeText(this, R.string.toast_config_save_failed, Toast.LENGTH_SHORT).show();
+                refreshTarget();
+                return false;
+            }
+            // 仅当用户主动修改了代理输入时，才同步写入组内全部子账号，避免仅改头像/标签时覆盖不同成员的独立代理
+            if (proxyChanged) {
+                boolean anyMemberChanged = false;
+                for (Long mid : pool.memberAccountIds) {
+                    Account member = store.findById(mid);
+                    if (member != null && !TextUtils.equals(proxy, member.proxy != null ? member.proxy : "")) {
+                        member.proxy = proxy;
+                        anyMemberChanged = true;
+                    }
+                }
+                if (anyMemberChanged) store.save();
+                initialPoolProxy = proxy;
+            }
+            initialPoolAvatar = avatar;
+            if (pendingClear) AvatarStore.clearPool(this, pool.id);
+            pool = poolStore.getPool(pool.id);
+            pendingPng = null;
+            pendingPreview = null;
+            pendingClear = false;
+            setResult(RESULT_OK, new Intent().putExtra("pool_id", pool.id));
+            Account fb = store.findById(pool.activeAccountId);
+            ShortcutsHelper.refreshPool(this, pool, AvatarStore.poolShortcutIcon(this, pool, fb));
+            updateTile();
+            return true;
+        }
+
         byte[] previousImage = null;
         if (pendingPng != null) {
             previousImage = AvatarStore.savedBytes(this, account.id);
@@ -332,15 +473,9 @@ public class AccountConfigActivity extends AppCompatActivity {
         } else if (pendingClear) {
             account.hasImage = false;
         }
-        account.avatar = AvatarTile.normalize(avatarInput.getText().toString());
-        String name = nameInput.getText().toString().trim();
+        account.avatar = avatar;
         if (!name.isEmpty()) account.name = name.length() > 16 ? name.substring(0, 16) : name;
-        account.proxy = proxyInput.getText().toString().trim();
-        List<String> tags = new ArrayList<>();
-        for (String t : tagsInput.getText().toString().split("[,，]")) {
-            String tag = t.trim();
-            if (!tag.isEmpty()) tags.add(tag.length() > 8 ? tag.substring(0, 8) : tag);
-        }
+        account.proxy = proxy;
         account.tags = tags;
         if (!store.save()) {
             if (pendingPng != null) {
@@ -348,7 +483,7 @@ public class AccountConfigActivity extends AppCompatActivity {
                 else AvatarStore.clear(this, account.id);
             }
             Toast.makeText(this, R.string.toast_config_save_failed, Toast.LENGTH_SHORT).show();
-            refreshAccount();
+            refreshTarget();
             return false;
         }
         if (pendingClear) AvatarStore.clear(this, account.id);

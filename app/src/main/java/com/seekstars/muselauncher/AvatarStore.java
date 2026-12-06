@@ -46,6 +46,79 @@ final class AvatarStore {
         return new File(new File(c.getFilesDir(), "avatars"), "acct_" + id + ".png");
     }
 
+    static File poolFile(Context c, String poolId) {
+        String safe = poolId == null ? "pool" : poolId.replaceAll("[^A-Za-z0-9_-]", "_");
+        return new File(new File(c.getFilesDir(), "avatars"), "pool_" + safe + ".png");
+    }
+
+    static Bitmap loadPool(Context c, String poolId) {
+        if (poolId == null || poolId.isEmpty()) return null;
+        File f = poolFile(c, poolId);
+        synchronized (CACHE) {
+            Bitmap hit = CACHE.get(f.getAbsolutePath());
+            if (hit != null && !hit.isRecycled()) return hit;
+        }
+        byte[] raw = savedPoolBytes(c, poolId);
+        Bitmap bmp = raw != null ? decode(raw, OUT_SIZE) : null;
+        if (bmp != null) {
+            synchronized (CACHE) {
+                CACHE.put(f.getAbsolutePath(), bmp);
+            }
+        }
+        return bmp;
+    }
+
+    static byte[] savedPoolBytes(Context c, String poolId) {
+        try (InputStream in = new AtomicFile(poolFile(c, poolId)).openRead()) {
+            return readAll(in);
+        } catch (IOException | SecurityException e) {
+            return null;
+        }
+    }
+
+    static void evictPool(String poolId) {
+        if (poolId == null || poolId.isEmpty()) return;
+        String safe = poolId.replaceAll("[^A-Za-z0-9_-]", "_");
+        synchronized (CACHE) {
+            String suffix = File.separator + "pool_" + safe + ".png";
+            for (String key : CACHE.snapshot().keySet()) {
+                if (key.endsWith(suffix)) CACHE.remove(key);
+            }
+        }
+    }
+
+    static void clearPool(Context c, String poolId) {
+        if (poolId == null || poolId.isEmpty()) return;
+        File f = poolFile(c, poolId);
+        synchronized (CACHE) {
+            CACHE.remove(f.getAbsolutePath());
+        }
+        new AtomicFile(f).delete();
+    }
+
+    static boolean persistPool(Context c, String poolId, byte[] png) {
+        if (poolId == null || poolId.isEmpty() || png == null || png.length == 0 || png.length > MAX_INPUT_BYTES) return false;
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(png, 0, png.length, bounds);
+        if (bounds.outWidth != OUT_SIZE || bounds.outHeight != OUT_SIZE) return false;
+        AtomicFile atomic = new AtomicFile(poolFile(c, poolId));
+        FileOutputStream out = null;
+        try {
+            out = atomic.startWrite();
+            out.write(png);
+            atomic.finishWrite(out);
+            out = null;
+            if (!java.util.Arrays.equals(png, savedPoolBytes(c, poolId))) return false;
+            evictPool(poolId);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        } finally {
+            if (out != null) atomic.failWrite(out);
+        }
+    }
+
     static Bitmap load(Context c, long id) {
         File f = file(c, id);
         synchronized (CACHE) {
@@ -138,8 +211,27 @@ final class AvatarStore {
     }
 
     static Bitmap shortcutIcon(Context c, Account a) {
+        Bitmap img = a != null && a.hasImage ? load(c, a.id) : null;
+        return renderShortcutIcon(img, a != null ? a.avatar : "m");
+    }
+
+    static Bitmap poolShortcutIcon(Context c, MergedPoolStore.MergedAccountPool pool, Account fallbackMember) {
+        Bitmap img = null;
+        String text = "m";
+        if (pool != null) {
+            if (pool.hasImage) img = loadPool(c, pool.id);
+            if (img == null && pool.avatar != null && !pool.avatar.trim().isEmpty()) {
+                text = pool.avatar;
+            } else if (img == null && fallbackMember != null) {
+                if (fallbackMember.hasImage) img = load(c, fallbackMember.id);
+                text = fallbackMember.avatar;
+            }
+        }
+        return renderShortcutIcon(img, text);
+    }
+
+    private static Bitmap renderShortcutIcon(Bitmap img, String rawAvatar) {
         final int size = 192;
-        Bitmap img = a.hasImage ? load(c, a.id) : null;
         Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas cv = new Canvas(out);
         float radius = size * 0.275f;
@@ -154,7 +246,7 @@ final class AvatarStore {
             if (square != img) square.recycle();
             return out;
         }
-        String text = AvatarTile.normalize(a.avatar);
+        String text = AvatarTile.normalize(rawAvatar);
         Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
         tp.setColor(0xFF2F7CF6);
         tp.setTypeface(Typeface.create("serif", Typeface.BOLD_ITALIC));

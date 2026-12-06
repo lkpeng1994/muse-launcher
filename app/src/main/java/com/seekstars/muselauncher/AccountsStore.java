@@ -26,6 +26,8 @@ public class AccountsStore {
     private static final String KEY_AUTO_APPROVE = "auto_approve";
     private static final String KEY_AUTO_APPROVE_LEVEL = "auto_approve_level";
     private static final String KEY_TASK_BOARD_ENABLED = "task_board_enabled";
+    private static final String KEY_SHARED_SPACE_ENABLED = "shared_space_enabled_v2";
+    private static final String KEY_SHARED_AUTO_ARCHIVE = "shared_space_auto_archive";
     private static final String KEY_LANGUAGE = "app_language";
 
     private final KeyValueStore prefs;
@@ -240,6 +242,24 @@ public class AccountsStore {
 
     public synchronized void setTaskBoardEnabled(boolean enabled) {
         prefs.putBoolean(KEY_TASK_BOARD_ENABLED, enabled);
+    }
+
+    /** 本地共享区面板是否开启（联合工作组已覆盖绝大多数跨号接力场景，默认关闭以精简侧栏，可按需在全局设置开启） */
+    public synchronized boolean isSharedSpaceEnabled() {
+        return prefs.getBoolean(KEY_SHARED_SPACE_ENABLED, false);
+    }
+
+    public synchronized void setSharedSpaceEnabled(boolean enabled) {
+        prefs.putBoolean(KEY_SHARED_SPACE_ENABLED, enabled);
+    }
+
+    /** 是否自动将各账号下载的文件收录一份到当前共享工作区（默认关闭，一键切换） */
+    public synchronized boolean isSharedSpaceAutoArchive() {
+        return prefs.getBoolean(KEY_SHARED_AUTO_ARCHIVE, false);
+    }
+
+    public synchronized void setSharedSpaceAutoArchive(boolean enabled) {
+        prefs.putBoolean(KEY_SHARED_AUTO_ARCHIVE, enabled);
     }
 
     /** 界面语言偏好：system（跟随系统，默认）/ zh（简体中文）/ en（English） */

@@ -49,6 +49,21 @@ final class AvatarTile {
         return text(c, sizePx, maxTextSp, a == null ? null : a.avatar);
     }
 
+    /** 合并工作组头像磁贴：优先使用工作组自定义图片/文字头像，未配置时回退至当前活跃子号头像 */
+    static View createForPool(Context c, int sizePx, float maxTextSp,
+                              MergedPoolStore.MergedAccountPool pool, Account fallbackMember) {
+        if (pool != null) {
+            if (pool.hasImage) {
+                Bitmap bmp = AvatarStore.loadPool(c, pool.id);
+                if (bmp != null) return image(c, sizePx, bmp);
+            }
+            if (pool.avatar != null && !pool.avatar.trim().isEmpty()) {
+                return text(c, sizePx, maxTextSp, pool.avatar);
+            }
+        }
+        return create(c, sizePx, maxTextSp, fallbackMember);
+    }
+
     static TextView text(Context c, int sizePx, float maxTextSp, String raw) {
         TextView t = new TextView(c);
         String s = normalize(raw);
