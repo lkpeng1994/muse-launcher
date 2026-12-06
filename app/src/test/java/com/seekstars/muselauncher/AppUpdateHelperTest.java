@@ -8,6 +8,9 @@ import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
+import java.io.File;
+import java.io.FileOutputStream;
+
 public class AppUpdateHelperTest {
 
     @Test
@@ -67,5 +70,78 @@ public class AppUpdateHelperTest {
         assertTrue(AppUpdateHelper.isZipMagic(new byte[]{0x50, 0x4B, 0x03, 0x04}, 4));
         assertFalse(AppUpdateHelper.isZipMagic(new byte[]{'<', 'h', 't', 'm'}, 4));
         assertFalse(AppUpdateHelper.isZipMagic(new byte[]{0x50, 0x4B}, 2));
+    }
+
+    @Test
+    public void updaterPointsAtUpstreamRepo() {
+        assertTrue(AppUpdateHelper.RELEASES_API_URL
+                .contains("seekstars306/muse-launcher"));
+        assertTrue(AppUpdateHelper.RELEASES_WEB_URL
+                .contains("seekstars306/muse-launcher"));
+    }
+
+    @Test
+    public void parseReleaseJson_picksSha256AssetMatchingApk() {
+        String json = "{"
+                + "\"tag_name\":\"v1.6.0\","
+                + "\"name\":\"Muse Launcher v1.6.0\","
+                + "\"html_url\":\"https://github.com/seekstars306/muse-launcher/releases/tag/v1.6.0\","
+                + "\"body\":\"\","
+                + "\"assets\":["
+                + "{\"name\":\"MuseLauncher-v1.6.0.apk.sha256\",\"size\":80,\"browser_download_url\":\"https://example.com/MuseLauncher-v1.6.0.apk.sha256\"},"
+                + "{\"name\":\"MuseLauncher-v1.6.0.apk\",\"size\":1900000,\"browser_download_url\":\"https://example.com/MuseLauncher-v1.6.0.apk\"}"
+                + "]}";
+        AppUpdateHelper.ReleaseInfo info = AppUpdateHelper.parseReleaseJson(json);
+        assertNotNull(info);
+        assertEquals("MuseLauncher-v1.6.0.apk", info.apkName);
+        assertEquals("https://example.com/MuseLauncher-v1.6.0.apk.sha256", info.sha256Url);
+        assertEquals("MuseLauncher-v1.6.0.apk.sha256", info.sha256Name);
+    }
+
+    @Test
+    public void parseReleaseJson_noSha256AssetLeavesUrlEmpty() {
+        String json = "{"
+                + "\"tag_name\":\"v1.6.0\","
+                + "\"name\":\"Muse Launcher v1.6.0\","
+                + "\"html_url\":\"\","
+                + "\"body\":\"\","
+                + "\"assets\":["
+                + "{\"name\":\"MuseLauncher-v1.6.0.apk\",\"size\":1900000,\"browser_download_url\":\"https://example.com/MuseLauncher-v1.6.0.apk\"}"
+                + "]}";
+        AppUpdateHelper.ReleaseInfo info = AppUpdateHelper.parseReleaseJson(json);
+        assertNotNull(info);
+        assertEquals("", info.sha256Url);
+    }
+
+    @Test
+    public void parseSha256File_handlesSha256sumFormat() {
+        String hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assertEquals(hex, AppUpdateHelper.parseSha256File(
+                hex + "  MuseLauncher-v1.6.0.apk\n", "MuseLauncher-v1.6.0.apk"));
+        assertEquals(hex, AppUpdateHelper.parseSha256File(hex, "MuseLauncher-v1.6.0.apk"));
+        String other = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        assertEquals(hex, AppUpdateHelper.parseSha256File(
+                other + "  other.apk\n" + hex + "  MuseLauncher-v1.6.0.apk\n", "MuseLauncher-v1.6.0.apk"));
+        assertNull(AppUpdateHelper.parseSha256File("garbage", "MuseLauncher-v1.6.0.apk"));
+        assertNull(AppUpdateHelper.parseSha256File("", "MuseLauncher-v1.6.0.apk"));
+    }
+
+    @Test
+    public void verifyApkSha256_roundTripAndMismatch() throws Exception {
+        File tmp = File.createTempFile("apk-test", ".apk");
+        tmp.deleteOnExit();
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write("PK\u0003\u0004fake-apk-content".getBytes("UTF-8"));
+        }
+        String hex = AppUpdateHelper.sha256Hex(tmp);
+        assertNotNull(hex);
+        assertEquals(64, hex.length());
+        assertTrue(AppUpdateHelper.verifyApkSha256(tmp, hex));
+        assertTrue(AppUpdateHelper.verifyApkSha256(tmp, hex.toUpperCase()));
+        assertFalse(AppUpdateHelper.verifyApkSha256(tmp,
+                "0000000000000000000000000000000000000000000000000000000000000000"));
+        assertFalse(AppUpdateHelper.verifyApkSha256(tmp, null));
+        assertFalse(AppUpdateHelper.verifyApkSha256(null, hex));
+        assertFalse(AppUpdateHelper.verifyApkSha256(new File("/nonexistent.apk"), hex));
     }
 }

@@ -21,12 +21,33 @@ android {
         buildConfig true
     }
 
+    signingConfigs {
+        debug {
+            def localKey = file("../../muse-launcher-debug.keystore")
+            if (localKey.exists()) {
+                storeFile localKey
+                storePassword "android"
+                keyAlias "androiddebugkey"
+                keyPassword "android"
+            }
+        }
+        release {
+            def keyPath = System.getenv("KEYSTORE_PATH")
+            if (keyPath != null && !keyPath.isEmpty() && file(keyPath).exists()) {
+                storeFile file(keyPath)
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.debug
+            signingConfig System.getenv("KEYSTORE_PATH") ? signingConfigs.release : signingConfigs.debug
         }
     }
 

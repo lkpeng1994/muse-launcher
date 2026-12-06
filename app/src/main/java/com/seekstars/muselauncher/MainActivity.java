@@ -5,6 +5,7 @@ import android.app.ActivityManager;
 import android.app.Dialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -37,6 +38,7 @@ import android.text.style.ForegroundColorSpan;
 import android.util.Base64;
 import android.util.Log;
 import android.util.SparseArray;
+import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
@@ -100,15 +102,19 @@ import androidx.webkit.WebViewFeature;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -157,6 +163,8 @@ public class MainActivity extends AppCompatActivity {
     private ImageButton btnCollapse;
     private LinearLayout railAvatars;
     private LinearLayout accountList;
+    private long draggingAccountId = -1;
+    private boolean dragDropHandled;
     private View searchBox;
     private ImageView searchIcon;
     private EditText searchInput;
@@ -308,6 +316,9 @@ public class MainActivity extends AppCompatActivity {
     private TextView btnCheckUpdate;
     private ActivityResultLauncher<Uri> pickDownloadDirLauncher;
     private ActivityResultLauncher<Intent> installPermissionLauncher;
+    private ActivityResultLauncher<String> backupExportLauncher;
+    private ActivityResultLauncher<String[]> backupImportLauncher;
+    private boolean pendingExportIncludeCreds = false;
 
     private static final String UPDATE_DOWNLOAD_TOKEN = "__app_update__";
     /** 闲置 30 秒自动回收下载工作线程，不下载时零后台线程常驻 */
@@ -417,6 +428,7 @@ public class MainActivity extends AppCompatActivity {
         btnCollapse = findViewById(R.id.btnCollapse);
         railAvatars = findViewById(R.id.railAvatars);
         accountList = findViewById(R.id.accountList);
+        accountList.setOnDragListener(this::onAccountListDrag);
         searchBox = findViewById(R.id.searchBox);
         searchIcon = findViewById(R.id.searchIcon);
         searchInput = findViewById(R.id.drawerSearch);
@@ -493,6 +505,11 @@ public class MainActivity extends AppCompatActivity {
         });
         pickDownloadDirLauncher = registerForActivityResult(
                 new ActivityResultContracts.OpenDocumentTree(), this::onDownloadDirPicked);
+        backupExportLauncher = registerForActivityResult(
+                new ActivityResultContracts.CreateDocument("application/json"),
+                this::onBackupExportPicked);
+        backupImportLauncher = registerForActivityResult(
+                new ActivityResultContracts.OpenDocument(), this::onBackupImportPicked);
         installPermissionLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(), result -> {
                     File apk = pendingInstallApk;
@@ -1057,6 +1074,22 @@ public class MainActivity extends AppCompatActivity {
             gsBtnPickDir.setOnClickListener(v -> {
                 dialog.dismiss();
                 openDownloadDirPicker();
+            });
+        }
+
+        // 账号备份（导出 / 导入）
+        TextView gsBtnBackupExport = content.findViewById(R.id.gsBtnBackupExport);
+        TextView gsBtnBackupImport = content.findViewById(R.id.gsBtnBackupImport);
+        if (gsBtnBackupExport != null) {
+            gsBtnBackupExport.setOnClickListener(v -> {
+                dialog.dismiss();
+                exportBackup();
+            });
+        }
+        if (gsBtnBackupImport != null) {
+            gsBtnBackupImport.setOnClickListener(v -> {
+                dialog.dismiss();
+                importBackup();
             });
         }
 
@@ -1780,6 +1813,7 @@ public class MainActivity extends AppCompatActivity {
         }
         syncThemeCookie(a.id);
 
+        ProxyHelper.applyForAccount(a.id, a.proxy);
         loadStartAt.put((int) a.id, SystemClock.uptimeMillis());
         Log.i("MusePerf", "load start id=" + a.id);
         wv.loadUrl(START_URL);
@@ -2131,7 +2165,7 @@ public class MainActivity extends AppCompatActivity {
             store.reload();
             if (mergedPools != null) mergedPools.reload();
             Account cur = store.findById(store.getCurrentId());
-            if (cur != null) ProxyHelper.apply(cur.proxy);
+            if (cur != null) ProxyHelper.applyForAccount(cur.id, cur.proxy);
             // 头像图片可能已更新，失效对应账号/工作组的内存缓存再重渲染
             long changedId = data != null ? data.getLongExtra("account_id", -1) : -1;
             if (changedId >= 0) AvatarStore.evict(changedId);
@@ -2179,7 +2213,8 @@ public class MainActivity extends AppCompatActivity {
         renderAccounts();
         refreshLogged(false);
         Account cur = store.findById(store.getCurrentId());
-        ProxyHelper.apply(cur != null ? cur.proxy : "");
+        if (cur != null) ProxyHelper.applyForAccount(cur.id, cur.proxy);
+        else ProxyHelper.apply("");
     }
 
     @Override
@@ -2446,6 +2481,104 @@ public class MainActivity extends AppCompatActivity {
         store.setDownloadTreeUri("");
         refreshDownloadDirUi();
         toast(getString(R.string.toast_download_dir_reset));
+    }
+
+    // ---------- 账号备份（导出 / 导入） ----------
+
+    private void exportBackup() {
+        if (store == null) return;
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        layout.setPadding(pad, dp(8), pad, 0);
+        TextView warn = new TextView(this);
+        warn.setText(R.string.backup_warn_msg);
+        warn.setTextSize(15f);
+        layout.addView(warn);
+        CheckBox includeCreds = new CheckBox(this);
+        includeCreds.setText(R.string.backup_include_creds);
+        includeCreds.setChecked(false);
+        layout.addView(includeCreds);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.backup_warn_title)
+                .setView(layout)
+                .setNegativeButton(R.string.btn_cancel, null)
+                .setPositiveButton(R.string.gs_backup_export, (d, w) -> {
+                    if (backupExportLauncher == null) return;
+                    pendingExportIncludeCreds = includeCreds.isChecked();
+                    try {
+                        String name = "muse-launcher-accounts-"
+                                + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+                                        .format(new Date()) + ".json";
+                        backupExportLauncher.launch(name);
+                    } catch (Exception e) {
+                        toast(getString(R.string.toast_backup_export_failed));
+                    }
+                })
+                .show();
+    }
+
+    private void onBackupExportPicked(Uri uri) {
+        if (uri == null || store == null) return;
+        String json = AccountBackup.exportJson(store.all(), pendingExportIncludeCreds);
+        pendingExportIncludeCreds = false;
+        if (json == null) {
+            toast(getString(R.string.toast_backup_export_failed));
+            return;
+        }
+        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+            if (out == null) throw new IOException("openOutputStream returned null");
+            out.write(json.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            toast(getString(R.string.toast_backup_export_ok));
+        } catch (Exception e) {
+            toast(getString(R.string.toast_backup_export_failed));
+        }
+    }
+
+    private void importBackup() {
+        if (backupImportLauncher == null) return;
+        try {
+            backupImportLauncher.launch(new String[]{"application/json"});
+        } catch (Exception e) {
+            toast(getString(R.string.toast_backup_import_failed));
+        }
+    }
+
+    private void onBackupImportPicked(Uri uri) {
+        if (uri == null || store == null) return;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("openInputStream returned null");
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int n;
+            while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+            String raw = buf.toString(StandardCharsets.UTF_8.name());
+            List<Account> parsed = AccountBackup.parseImport(raw);
+            if (parsed == null || parsed.isEmpty()) {
+                toast(getString(R.string.toast_backup_import_corrupt));
+                return;
+            }
+            AccountBackup.ImportSummary summary =
+                    AccountBackup.summarize(store.all(), parsed);
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.backup_import_title)
+                    .setMessage(getString(R.string.backup_import_msg,
+                            summary.total, summary.update, summary.add))
+                    .setNegativeButton(R.string.btn_cancel, null)
+                    .setPositiveButton(R.string.gs_backup_import, (d, w) -> {
+                        int count = store.importAccounts(parsed);
+                        if (count <= 0) {
+                            toast(getString(R.string.toast_backup_import_corrupt));
+                            return;
+                        }
+                        renderAccounts();
+                        toast(getString(R.string.toast_backup_import_ok, count));
+                    })
+                    .show();
+        } catch (Exception e) {
+            toast(getString(R.string.toast_backup_import_failed));
+        }
     }
 
     private void refreshDownloadDirUi() {
@@ -3513,9 +3646,36 @@ public class MainActivity extends AppCompatActivity {
                                 return cancelFlag.get();
                             }
                         });
+                // 若 Release 附带 .sha256 校验文件，安装前强制校验（校验失败或无法拉取时删除安装包并拒绝安装）
+                String shaError = null;
+                if (info.sha256Url != null && !info.sha256Url.isEmpty()) {
+                    try {
+                        String expected = AppUpdateHelper.fetchExpectedSha256(
+                                info.sha256Url, info.apkName, proxy);
+                        if (!AppUpdateHelper.verifyApkSha256(apk, expected)) {
+                            shaError = getString(R.string.toast_update_sha256_mismatch);
+                        }
+                    } catch (Exception e) {
+                        shaError = getString(R.string.toast_update_sha256_failed);
+                    }
+                }
+                final String shaErrorFinal = shaError;
+                if (shaErrorFinal != null) {
+                    //noinspection ResultOfMethodCallIgnored
+                    apk.delete();
+                }
                 runOnUiThread(() -> {
                     if (activeUpdateCancelFlag == cancelFlag) activeUpdateCancelFlag = null;
                     if (cancelFlag.get() || isFinishing() || isDestroyed()) return;
+                    if (shaErrorFinal != null) {
+                        if (UPDATE_DOWNLOAD_TOKEN.equals(bannerDownloadToken)) {
+                            bannerDownloadToken = null;
+                            bannerShowsApkReady = false;
+                            hideDownloadBannerAnimated();
+                        }
+                        toast(shaErrorFinal);
+                        return;
+                    }
                     pendingInstallApk = apk;
                     showUpdateReadyBanner(apk);
                     requestInstallApk(apk);
@@ -3656,10 +3816,11 @@ public class MainActivity extends AppCompatActivity {
         Account a = store.findById(id);
         if (a == null) return false;
         Account previous = store.findById(store.getCurrentId());
-        ProxyHelper.apply(a.proxy);
+        ProxyHelper.applyForAccount(a.id, a.proxy);
         WebView target = getOrCreateWebView(a);
         if (target == null) {
-            ProxyHelper.apply(previous != null ? previous.proxy : "");
+            if (previous != null) ProxyHelper.applyForAccount(previous.id, previous.proxy);
+            else ProxyHelper.apply("");
             return false;
         }
         // 目标准备成功后才发布选中账号，避免失败时画面/代理/账号互相错位。
@@ -4356,8 +4517,115 @@ public class MainActivity extends AppCompatActivity {
         row.addView(makeIconBtn(tc, R.drawable.ic_more, colorIcon, R.drawable.bg_rail_btn,
                 getString(R.string.cd_more_actions), v -> showAccountRowMenu(v, a)));
 
+        // 长按拖动排序（拖动框架不可用或取消时弹出上移/下移菜单兜底）
+        row.setTag(a.id);
+        row.setOnLongClickListener(v -> {
+            ClipData clip = ClipData.newPlainText("muse-account", String.valueOf(a.id));
+            draggingAccountId = a.id;
+            dragDropHandled = false;
+            boolean started = v.startDragAndDrop(clip, new View.DragShadowBuilder(v), v, 0);
+            if (started) {
+                v.setAlpha(0.5f);
+            } else {
+                draggingAccountId = -1;
+                showReorderMenu(a);
+            }
+            return true;
+        });
+
         row.setOnClickListener(v -> switchTo(a.id, true));
         return row;
+    }
+
+    /** 抽屉账号列表的拖动落点处理（跳过非独立账号行，兼容联合工作组卡片）。 */
+    private boolean onAccountListDrag(View v, DragEvent event) {
+        if (accountList == null) return false;
+        switch (event.getAction()) {
+            case DragEvent.ACTION_DRAG_STARTED: {
+                ClipDescription desc = event.getClipDescription();
+                return desc != null && "muse-account".equals(desc.getLabel());
+            }
+            case DragEvent.ACTION_DRAG_LOCATION: {
+                for (int i = 0; i < accountList.getChildCount(); i++) {
+                    View child = accountList.getChildAt(i);
+                    if (!(child.getTag() instanceof Long)) continue;
+                    child.setAlpha(event.getY() < child.getTop() + child.getHeight() / 2f ? 0.5f : 1f);
+                }
+                return true;
+            }
+            case DragEvent.ACTION_DRAG_EXITED: {
+                for (int i = 0; i < accountList.getChildCount(); i++) {
+                    View child = accountList.getChildAt(i);
+                    if (child.getTag() instanceof Long) child.setAlpha(1f);
+                }
+                return true;
+            }
+            case DragEvent.ACTION_DROP: {
+                long id = -1;
+                try {
+                    CharSequence text = event.getClipData().getItemAt(0).getText();
+                    if (text != null) id = Long.parseLong(text.toString());
+                } catch (Exception ignored) {
+                }
+                dragDropHandled = true;
+                draggingAccountId = -1;
+                if (id >= 0) {
+                    store.move(id, dropTargetIndex(event.getY(), id));
+                }
+                renderAccounts();
+                return true;
+            }
+            case DragEvent.ACTION_DRAG_ENDED: {
+                long id = draggingAccountId;
+                draggingAccountId = -1;
+                renderAccounts();
+                if (!dragDropHandled && id >= 0) {
+                    Account a = store.findById(id);
+                    if (a != null) showReorderMenu(a);
+                }
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
+    private int dropTargetIndex(float y, long draggedId) {
+        if (accountList == null) return Math.max(0, store.all().size() - 1);
+        for (int i = 0; i < accountList.getChildCount(); i++) {
+            View child = accountList.getChildAt(i);
+            Object tag = child.getTag();
+            if (!(tag instanceof Long)) continue;
+            long childId = (Long) tag;
+            if (childId == draggedId) continue;
+            if (y < child.getTop() + child.getHeight() / 2f) {
+                for (int j = 0; j < store.all().size(); j++) {
+                    if (store.all().get(j).id == childId) return j;
+                }
+            }
+        }
+        return Math.max(0, store.all().size() - 1);
+    }
+
+    /** 排序菜单：上移 / 下移 / 移到最前面 / 移到最后面 */
+    private void showReorderMenu(Account a) {
+        CharSequence[] items = new CharSequence[]{
+                getString(R.string.reorder_move_up),
+                getString(R.string.reorder_move_down),
+                getString(R.string.reorder_move_top),
+                getString(R.string.reorder_move_bottom)};
+        new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.reorder_title, a.name))
+                .setItems(items, (dialog, which) -> {
+                    boolean ok;
+                    if (which == 0) ok = store.moveUp(a.id);
+                    else if (which == 1) ok = store.moveDown(a.id);
+                    else if (which == 2) ok = store.move(a.id, 0);
+                    else ok = store.move(a.id, store.all().size() - 1);
+                    if (ok) renderAccounts();
+                })
+                .setNegativeButton(R.string.btn_cancel, null)
+                .show();
     }
 
     private static final class OverflowMenuItem {
@@ -4486,6 +4754,10 @@ public class MainActivity extends AppCompatActivity {
             confirmDelId = -1;
             renderAccounts();
         }));
+        if (store != null && store.all().size() > 1) {
+            items.add(new OverflowMenuItem(getString(R.string.cd_reorder), null, false, false, false,
+                    () -> showReorderMenu(a)));
+        }
         items.add(new OverflowMenuItem(getString(R.string.cd_delete), null, false, true, true, () -> {
             confirmDelId = a.id;
             editId = -1;
@@ -7396,7 +7668,7 @@ public class MainActivity extends AppCompatActivity {
         String curProxy = curAcct != null && curAcct.proxy != null ? curAcct.proxy : "";
         String tgtProxy = targetAcct.proxy != null ? targetAcct.proxy : "";
         if (!tgtProxy.equals(curProxy)) {
-            ProxyHelper.apply(tgtProxy);
+            ProxyHelper.applyForAccount(targetAcct.id, tgtProxy);
         }
         WebView targetWv = getOrCreateWebView(targetAcct);
         if (targetWv == null) return null;
@@ -8463,6 +8735,8 @@ public class MainActivity extends AppCompatActivity {
             toast(getString(R.string.toast_store_recovered));
         } else if ("corrupt".equals(n)) {
             toast(getString(R.string.toast_store_corrupt));
+        } else if ("proxy-decrypt".equals(n)) {
+            toast(getString(R.string.toast_proxy_decrypt_failed));
         }
     }
 

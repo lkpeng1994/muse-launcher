@@ -38,10 +38,12 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 |---|---|
 | 🔗 合并会话 / 联合工作组（v1.6.0 · 初步测试） | 将多个隔离账号合并为一个统一工作组：**周额最优先自动无感切号**（全员周额耗尽前绝不偷偷扣余额，全耗尽后弹窗确认再切余额模式）、**跨号图文 / 250MB 视频流式无缝续聊**（双缓冲切换 + 原生风格上下文缝合 + 临时媒体阅后即焚）、**统一原生对话列表**（支持新旁聊/已有旁聊直接打开、成员变动导致失效会话可见并可一键恢复）、**与普通账号齐平的完整配置**（头像/名称/代理/标签/桌面快捷方式）与极简零滑动顶栏。*该功能经初步测试，使用中如有问题欢迎通过 Issue 反馈。* |
 | 🔐 多账号完全隔离 | 每账号独立 WebView Profile，Cookie / 存储 / 登录态互不相通 |
+| ↕️ 账号拖动排序（v1.6.0） | 抽屉长按拖动排序，同时支持菜单「调整位置」（上移 / 下移 / 置顶 / 置底），顺序持久保存（感谢 [@does00](https://github.com/does00)） |
 | 🌍 多语言支持（v1.5.1） | 全局设置支持切换 **跟随系统 / 简体中文 / English**，原生界面与 WebView 语言同步生效 |
-| 🌐 每账号独立代理 | 支持 `http` / `https` / `socks5`，支持**带账密**的代理，切换账号即时生效 |
-| 📡 代理测活 | 一键测试代理连通性（10 秒超时，显示耗时），**测活通过才允许保存** |
-| 🔌 Clash 端口探测 | 自动探测本机 Clash 默认端口（7890 / 7891 / 7892），一键填入 |
+| 🌐 每账号独立代理 | 支持 `http` / `https` / `socks5`，支持**带账密**的代理（以 Android Keystore AES/GCM 加密落盘），切换账号即时生效 |
+| 📡 代理测活与出口 IP | 一键测试代理连通性（10 秒超时，显示耗时、**协议与出口 IP / 国家**），**测活通过才允许保存** |
+| 🔌 Clash 端口探测 | 自动扫描本机 Clash 端口 `7890–7899` 并逐口判定 HTTP / SOCKS5 协议，一键填入 |
+| 💾 账号备份导出 / 导入（v1.6.0） | 全局设置支持 JSON 备份与恢复（默认不含代理账密，显式勾选才包含；导入按 ID 原地更新避免重复建号） |
 | 🟢 登录状态识别 | 基于 muse.ai 登录会话 cookie 判断，匿名访问不会误判为已登录 |
 | 🔍 搜索过滤 | 抽屉顶部搜索框，按**名称 + 标签**实时过滤列表和侧栏头像 |
 | 🖼️ 图片头像 | 头像除 1–2 字符 / Emoji（自适应单行不截断）外，支持上传**图片或 SVG**（PNG / JPG / WebP / SVG，自动居中裁方存储） |
@@ -51,7 +53,7 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 | 🎙️ 语音通话权限直通 | 应用获得系统麦克风权限后直接放行 muse.ai 语音通话，不再受浏览器站点权限拦截 |
 | ⛶ 全屏沉浸与视频全屏 | 隐藏侧栏全屏浏览（左缘右滑或返回键唤回），并支持网页视频真全屏播放 |
 | ⬇️ 媒体下载与自定义目录 | 支持 `blob:` / `data:` / `http(s):` 流式分块下载；默认自动归档到相册（`Pictures/Muse`、`Movies/Muse`）或 `Download/Muse`，支持自定义下载目录、实时进度/取消悬浮卡及长按图片保存 |
-| 🔄 应用内一键在线更新 | 直接对接 GitHub Releases（自动复用账号代理），24 小时静默检查或手动检查，支持应用内流式下载与自动拉起安装 |
+| 🔄 应用内一键在线更新 | 直接对接 GitHub Releases（自动复用账号代理），24 小时静默检查或手动检查，支持应用内流式下载、`.sha256` 完整性校验与自动拉起安装 |
 | ⚙️ 统一全局设置 | 集中管理外观主题、界面语言、自动审批分级、主任务面板、默认下载目录与版本更新，精简抽屉底部功能区布局 |
 | 🤖 4 档自动审批助手 | 默认关闭，支持 L0–L3 分级控制（含切号同步与全后台保活），优先永久允许，兼容动作动词权限卡与历史记录隔离 |
 | 📋 跨账号主任务面板 | 全局设置内可选开启（默认关闭），实时汇总各账号待审核 / 进行中 / 已完成对话，点击直达对应会话并自动移除 |
@@ -95,8 +97,8 @@ http://用户名:密码@1.2.3.4:3129
 socks5://127.0.0.1:1080
 ```
 
-- 点 **探测**：自动探测本机 Clash 默认端口（7890 混合 / 7891 HTTP / 7892 SOCKS）并填入；
-- 点 **测活**：临时应用该代理访问探针地址，返回「连接成功（耗时）/ 失败原因 / 超时」三种结果；
+- 点 **探测**：自动扫描本机 Clash 端口 `7890–7899` 并逐口判定 HTTP / SOCKS5 协议后填入；
+- 点 **测活**：临时应用该代理访问探针地址，返回「连接成功（耗时）· 协议 · 出口 IP（国家）/ 失败原因 / 超时」；
 - **留空**表示跟随系统网络（系统开了 VPN/TUN 时即走 TUN）；
 - 保存前会自动测活，**测活不通过的代理不会被保存**。
 
@@ -139,9 +141,11 @@ adb shell am start -n com.seekstars.muselauncher/.MainActivity \
 |---|---|
 | 🔗 Merged Sessions / Workgroup (v1.6.0 · Beta) | Merge multiple isolated accounts into one unified workspace: **weekly-quota-first silent auto-handoff** (never silently spends paid balance while any member has weekly quota; prompts once before using balance only when all weekly quotas are exhausted), **cross-account image & 250 MB streamed video continuation** with native-style context stitching and ephemeral media cleanup, **unified native conversation list** (works in new and existing side chats, surfaces unavailable threads after member changes with one-tap recovery), full config parity (avatar, name, proxy, tags, shortcuts), and a minimal zero-scroll top bar. *Preliminarily tested — please report any issues via GitHub Issues.* |
 | 🔐 True Account Isolation | Dedicated AndroidX WebView `Profile` per account — cookies, storage, and login sessions never mix |
+| ↕️ Account Drag-Reorder (v1.6.0) | Long-press to drag-reorder accounts in the drawer or use the overflow **Reorder** menu (Up / Down / Top / Bottom), persisted across restarts (thanks [@does00](https://github.com/does00)) |
 | 🌍 Multi-Language Support (v1.5.1) | Switch between **System / 简体中文 / English** in Global Settings; syncs with both native UI and WebView |
-| 🌐 Per-Account Proxy | Supports `http` / `https` / `socks5` (including credentials), applied automatically when switching accounts |
-| 📡 Proxy Health Check & Clash Detection | One-tap local Clash port detection (`7890` / `7891` / `7892`) and 10s connectivity test before saving |
+| 🌐 Per-Account Proxy | Supports `http` / `https` / `socks5` (credentials encrypted at rest via Android Keystore AES/GCM), applied automatically on switch |
+| 📡 Proxy Health Check & Clash Scan | Scans local Clash ports `7890–7899` with per-port HTTP/SOCKS5 protocol detection, and displays protocol + exit IP / country on test |
+| 💾 Account Backup Export / Import (v1.6.0) | Export/import account metadata JSON in Global Settings (credentials excluded by default; idempotent upsert by ID) |
 | 🟢 Session Status Indicator | Detects active `muse.ai` login sessions via `hatch_sess` cookie without false positives |
 | 🖼️ Custom Avatars & Home Shortcuts | 1–2 chars / Emoji or PNG / JPG / WebP / SVG avatars; pin direct-to-fullscreen home screen shortcuts per account |
 | 🌗 Dark / Light Theme Sync | One-tap toggle synced in real time with `muse.ai` web pages |
