@@ -168,14 +168,10 @@ public class MainActivity extends AppCompatActivity {
     private final Runnable drawerQuotaTick = this::refreshDrawerQuotas;
     private View selectedRingRow;
     private boolean quotaUiResumed;
-    private int railRemaining = WeeklyQuotaRing.UNKNOWN;
-    private long railResetAt;
+    private final Runnable railQuotaExpiry = this::refreshRailQuota;
     private String railProbeToken;
     private final Runnable railQuotaProbe = this::probeSelectedRailQuota;
-    private final Runnable railQuotaTimeout = () -> {
-        railProbeToken = null;
-        showRailQuota(WeeklyQuotaRing.UNKNOWN, 0);
-    };
+    private final Runnable railQuotaTimeout = () -> railProbeToken = null;
     private LinearLayout accountList;
     private long draggingAccountId = -1;
     private boolean dragDropHandled;
@@ -1626,7 +1622,7 @@ public class MainActivity extends AppCompatActivity {
         wv.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                if (view == currentWebView) clearRailQuota();
+                if (view == currentWebView) cancelRailQuotaProbe();
                 if (webErrored.get((int) a.id, false)) {
                     // 新一次加载开始：清错误标记，失败会由 onReceivedError 重新置位
                     webErrored.put((int) a.id, false);
@@ -2252,7 +2248,8 @@ public class MainActivity extends AppCompatActivity {
     protected void onPause() {
         quotaUiResumed = false;
         mainHandler.removeCallbacks(drawerQuotaTick);
-        clearRailQuota();
+        mainHandler.removeCallbacks(railQuotaExpiry);
+        cancelRailQuotaProbe();
         if (currentWebView != null && autoApproveLevel < AutoApproveHelper.LEVEL_FULL_BACKGROUND) {
             currentWebView.onPause();
         }
@@ -3883,7 +3880,7 @@ public class MainActivity extends AppCompatActivity {
             return false;
         }
         // 目标准备成功后才发布选中账号，避免失败时画面/代理/账号互相错位。
-        clearRailQuota();
+        cancelRailQuotaProbe();
         store.setCurrent(id);
         renderAccounts();
         renderSharedSpace(false);
@@ -4049,7 +4046,8 @@ public class MainActivity extends AppCompatActivity {
                 if (logged != a.logged) {
                     a.logged = logged;
                     if (store.getCurrentId() == a.id) {
-                        clearRailQuota();
+                        cancelRailQuotaProbe();
+                        refreshRailQuota();
                         if (logged) scheduleRailQuotaProbe();
                     }
                     probeChanged = true;
@@ -4070,6 +4068,7 @@ public class MainActivity extends AppCompatActivity {
     private void renderAccounts() {
         if (railAvatars == null || accountList == null) return;
         Context tc = themedContext();
+        mainHandler.removeCallbacks(railQuotaExpiry);
         selectedRing = null;
         selectedRingRow = null;
         drawerQuotaRows.clear();
@@ -4431,11 +4430,10 @@ public class MainActivity extends AppCompatActivity {
         if (quotaUiResumed) mainHandler.postDelayed(railQuotaProbe, 500L);
     }
 
-    private void clearRailQuota() {
+    private void cancelRailQuotaProbe() {
         mainHandler.removeCallbacks(railQuotaProbe);
         mainHandler.removeCallbacks(railQuotaTimeout);
         railProbeToken = null;
-        showRailQuota(WeeklyQuotaRing.UNKNOWN, 0);
     }
 
     private boolean canProbeRailQuota(Account a) {
@@ -4448,8 +4446,7 @@ public class MainActivity extends AppCompatActivity {
     private void probeSelectedRailQuota() {
         Account a = store == null ? null : store.findById(store.getCurrentId());
         if (!canProbeRailQuota(a)) return;
-        if (railResetAt > 0 && railResetAt <= System.currentTimeMillis())
-            showRailQuota(WeeklyQuotaRing.UNKNOWN, 0);
+        refreshRailQuota();
         if (railProbeToken == null) {
             railProbeToken = UUID.randomUUID().toString();
             currentWebView.evaluateJavascript(MergedPoolBridgeHelper.buildRailQuotaProbeScript(railProbeToken), null);
@@ -4468,25 +4465,27 @@ public class MainActivity extends AppCompatActivity {
                 ev.weeklyResetAtMs, now);
         drawerQuotaCache.record(id, remaining, ev.weeklyResetAtMs, now);
         refreshDrawerQuotas();
-        showRailQuota(remaining, ev.weeklyResetAtMs);
+        refreshRailQuota();
         if (ev.weeklyResetAtMs > now && ev.weeklyResetAtMs - now < 90_000L) {
             mainHandler.removeCallbacks(railQuotaProbe);
             mainHandler.postDelayed(railQuotaProbe, ev.weeklyResetAtMs - now);
         }
     }
 
-    private void showRailQuota(int remaining, long resetAt) {
-        railRemaining = remaining;
-        railResetAt = resetAt;
-        if (selectedRing != null && store != null) applyRailQuota(store.findById(store.getCurrentId()));
-    }
-
-    private void applyRailQuota(Account a) {
+    private void refreshRailQuota() {
+        mainHandler.removeCallbacks(railQuotaExpiry);
+        if (selectedRing == null || store == null) return;
+        Account a = store.findById(store.getCurrentId());
         if (a == null) return;
-        selectedRing.setRemaining(railRemaining);
-        selectedRingRow.setContentDescription(railRemaining == WeeklyQuotaRing.UNKNOWN
+        long now = System.currentTimeMillis();
+        WeeklyQuotaCache.Snapshot value = drawerQuotaCache.read(a, null, now);
+        selectedRing.setRemaining(value.remaining);
+        selectedRingRow.setContentDescription(value.remaining == WeeklyQuotaRing.UNKNOWN
                 ? getString(R.string.rail_quota_unknown, a.name)
-                : getString(R.string.rail_quota_remaining, a.name, railRemaining));
+                : getString(R.string.rail_quota_remaining, a.name, value.remaining));
+        if (quotaUiResumed && value.expiresAt > now) {
+            mainHandler.postDelayed(railQuotaExpiry, value.expiresAt - now);
+        }
     }
 
     private View makeRailAvatar(Context tc, Account a) {
@@ -4517,7 +4516,7 @@ public class MainActivity extends AppCompatActivity {
             selectedRingRow = row;
             wrap.addView(selectedRing, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            applyRailQuota(a);
+            refreshRailQuota();
         } else {
             wrap.setBackground(ContextCompat.getDrawable(tc,
                     active ? R.drawable.bg_rail_active : R.drawable.bg_rail_btn));

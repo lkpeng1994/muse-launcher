@@ -30,7 +30,36 @@ public class WeeklyQuotaCacheTest {
         cache.record(1, 55, 0, now);
         assertEquals(55, cache.read(logged(1), null, now).remaining);
         assertEquals(0, cache.read(logged(1), null, now).resetAt);
-        assertEquals(-1, cache.read(logged(1), null, now + 90_000).remaining);
+        assertEquals(55, cache.read(logged(1), null, now + 90_000).remaining);
+        assertEquals(-1, cache.read(logged(1), null, now + 7 * 86_400_000L).remaining);
+    }
+
+    @Test public void failedRefreshKeepsLastSuccessUntilReplacedOrReset() {
+        long reset = now + 600_000;
+        cache.record(1, 63, reset, now);
+        cache.record(1, -1, 0, now + 1);
+        cache.record(1, -1, reset, now + 2);
+        cache.record(1, 101, reset, now + 3);
+        cache.record(1, 80, now, now + 4);
+        WeeklyQuotaCache restored = new WeeklyQuotaCache(prefs);
+        assertEquals(63, restored.read(logged(1), null, now + 5).remaining);
+        assertEquals(reset, restored.read(logged(1), null, now + 5).resetAt);
+        restored.record(1, 0, 0, now + 6);
+        assertEquals(0, restored.read(logged(1), null, now + 7).remaining);
+        assertEquals(reset, restored.read(logged(1), null, now + 7).resetAt);
+        assertEquals(-1, restored.read(logged(1), null, reset).remaining);
+    }
+
+    @Test public void incompletePoolProbeDoesNotHideKnownQuota() {
+        cache.record(1, 28, now + 90_000, now);
+        MergedPoolStore.PoolMemberStats member = new MergedPoolStore.PoolMemberStats();
+        member.quotaCheckedAtMs = now + 1;
+        member.weeklyPercentUsed = -1;
+        assertEquals(28, cache.read(logged(1), member, now + 1).remaining);
+        member.weeklyPercentUsed = 90;
+        assertEquals(10, cache.read(logged(1), member, now + 1).remaining);
+        assertEquals(now + 90_000, cache.read(logged(1), member, now + 1).resetAt);
+        assertEquals(-1, cache.read(logged(1), member, now + 90_000).remaining);
     }
 
     @Test public void poolDataAndSignOutAreScopedToTheMember() {
