@@ -2519,9 +2519,26 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void onBackupExportPicked(Uri uri) {
-        if (uri == null || store == null) return;
-        String json = AccountBackup.exportJson(store.all(), pendingExportIncludeCreds);
+        boolean includeCreds = pendingExportIncludeCreds;
         pendingExportIncludeCreds = false;
+        if (uri == null || store == null) return;
+        // 文件选择器返回后 onResume 会重载账号。固定本次列表，分帧读取各自的 Profile。
+        probeBackupChunk(uri, new ArrayList<>(store.all()), includeCreds, new HashMap<>(), 0);
+    }
+
+    private void probeBackupChunk(Uri uri, List<Account> accounts, boolean includeCreds,
+                                  Map<Long, Boolean> status, int start) {
+        int end = Math.min(start + PROBE_CHUNK, accounts.size());
+        for (int i = start; i < end; i++) {
+            long id = accounts.get(i).id;
+            status.put(id, probeLoginStatus(id));
+        }
+        if (end < accounts.size()) {
+            mainHandler.postDelayed(() ->
+                    probeBackupChunk(uri, accounts, includeCreds, status, end), 16);
+            return;
+        }
+        String json = AccountBackup.exportJson(accounts, includeCreds, status);
         if (json == null) {
             toast(getString(R.string.toast_backup_export_failed));
             return;
@@ -3961,6 +3978,17 @@ public class MainActivity extends AppCompatActivity {
         probeStep();
     }
 
+    /** 与侧栏共用本机判断规则。匿名访问也会产生 Cookie，读取异常时状态未知。 */
+    private Boolean probeLoginStatus(long id) {
+        try {
+            Profile p = profileStore.getProfile(profileName(id));
+            String cookies = p != null ? p.getCookieManager().getCookie(START_URL) : null;
+            return cookies != null && cookies.contains(AUTH_COOKIE_MARKER);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private void probeStep() {
         if (probeQueue == null || probeIndex >= probeQueue.size()) {
             if (probeChanged) {
@@ -3976,18 +4004,10 @@ public class MainActivity extends AppCompatActivity {
         int end = Math.min(probeIndex + PROBE_CHUNK, probeQueue.size());
         for (int i = probeIndex; i < end; i++) {
             Account a = probeQueue.get(i);
-            try {
-                Profile p = profileStore.getProfile(profileName(a.id));
-                // 不能用 hasCookies()：匿名访问也会落下 Cloudflare/Meta 埋点 cookie，一律误判已登录。
-                // 只认 muse.ai 的登录会话 cookie hatch_sess。
-                String cookies = p != null
-                        ? p.getCookieManager().getCookie("https://muse.ai/") : null;
-                boolean logged = cookies != null && cookies.contains(AUTH_COOKIE_MARKER);
-                if (logged != a.logged) {
-                    a.logged = logged;
-                    probeChanged = true;
-                }
-            } catch (Exception ignored) {
+            Boolean logged = probeLoginStatus(a.id);
+            if (logged != null && logged != a.logged) {
+                a.logged = logged;
+                probeChanged = true;
             }
         }
         probeIndex = end;

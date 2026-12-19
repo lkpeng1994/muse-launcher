@@ -6,11 +6,15 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** 出口 IP 解析、Clash 端口映射、账号备份导出/导入（纯 JVM 测试，无网络） */
 public class ProxyAndBackupTest {
@@ -134,6 +138,36 @@ public class ProxyAndBackupTest {
     }
 
     @Test
+    public void backup_loginStatusIsExportOnly() throws Exception {
+        List<Account> accounts = twoAccounts();
+        accounts.get(0).logged = true;
+        String json = AccountBackup.exportJson(accounts);
+        JSONArray rows = new JSONArray(json);
+        assertEquals(Boolean.TRUE, rows.getJSONObject(0).get("logged"));
+        assertEquals(Boolean.FALSE, rows.getJSONObject(1).get("logged"));
+        assertFalse(AccountBackup.parseImport(json).get(0).logged);
+        String stored = AccountJsonCodec.toJson(accounts);
+        assertFalse(new JSONArray(stored).getJSONObject(0).has("logged"));
+        assertEquals(2, AccountBackup.parseImport(stored).size());
+    }
+
+    @Test
+    public void backup_freshProbeOverridesCacheAndMarksReadFailureUnknown() throws Exception {
+        List<Account> accounts = twoAccounts();
+        accounts.get(0).logged = true;
+        Map<Long, Boolean> status = new HashMap<>();
+        status.put(1L, null);
+        status.put(2L, true);
+        String json = AccountBackup.exportJson(accounts, false, status);
+        assertFalse(json.contains("user:pass"));
+        JSONArray rows = new JSONArray(json);
+        assertEquals(JSONObject.NULL, rows.getJSONObject(0).get("logged"));
+        assertEquals(Boolean.TRUE, rows.getJSONObject(1).get("logged"));
+        assertTrue(accounts.get(0).logged);
+        assertFalse(accounts.get(1).logged);
+    }
+
+    @Test
     public void backup_exportOptInKeepsCredentials() {
         String json = AccountBackup.exportJson(twoAccounts(), true);
         assertNotNull(json);
@@ -221,6 +255,7 @@ public class ProxyAndBackupTest {
         AccountsStoreTest.FakeKv kv = new AccountsStoreTest.FakeKv();
         AccountsStore store = new AccountsStore(kv);
         Account existing = store.addDefault();
+        existing.logged = true;
         existing.proxy = "http://127.0.0.1:7891";
         store.save();
 
@@ -231,6 +266,7 @@ public class ProxyAndBackupTest {
         assertEquals(1, store.importAccounts(parsed));
         assertEquals(1, store.all().size());
         assertEquals("导入号", store.findById(1L).name);
+        assertTrue(store.findById(1L).logged);
         assertEquals("http://127.0.0.1:7899", store.findById(1L).proxy);
         assertEquals(2L, store.addDefault().id);
     }

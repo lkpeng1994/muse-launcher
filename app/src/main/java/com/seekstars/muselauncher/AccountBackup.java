@@ -1,15 +1,17 @@
 package com.seekstars.muselauncher;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
  * 账号备份导出 / 导入（纯 Java，可单元测试）。
  *
- * 导出内容只有账号列表：名称、代理、顺序、标签、文字头像。
- * 不导出登录态、Cookie、WebView Profile 数据（那些留在本机），
+ * 导出账号列表和登录状态快照。导入时忽略快照，以本机登录状态为准。
+ * 不导出 Cookie 和 WebView Profile 数据，
  * 也不导出图片头像文件和桌面快捷方式令牌（令牌是本机防冒开用的，
  * 导入后需重新创建快捷方式）。
  */
@@ -32,6 +34,17 @@ public final class AccountBackup {
      */
     public static String exportJson(List<Account> accounts, boolean includeCredentials) {
         if (accounts == null) return null;
+        Map<Long, Boolean> status = new HashMap<>();
+        for (Account a : accounts) {
+            if (a != null) status.put(a.id, a.logged);
+        }
+        return exportJson(accounts, includeCredentials, status);
+    }
+
+    /** 使用导出时按账号探测的结果，读取失败时写入 JSON null。 */
+    static String exportJson(List<Account> accounts, boolean includeCredentials,
+                             Map<Long, Boolean> status) {
+        if (accounts == null) return null;
         List<Account> copies = new ArrayList<>();
         for (Account src : accounts) {
             if (src == null) continue;
@@ -43,7 +56,7 @@ public final class AccountBackup {
             a.tags = src.tags != null ? new ArrayList<>(src.tags) : new ArrayList<>();
             copies.add(a);
         }
-        return AccountJsonCodec.toJson(copies);
+        return AccountJsonCodec.toJson(copies, status);
     }
 
     /** 去掉代理地址里的账密（user:pass@ / user@），只留协议 + 主机 + 端口；无账密原样返回。 */

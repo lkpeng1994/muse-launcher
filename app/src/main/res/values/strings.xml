@@ -200,11 +200,11 @@
     <string name="gs_badge_task">Tasks</string>
     <!-- Account backup (export / import) -->
     <string name="gs_backup_title">Account Backup</string>
-    <string name="gs_backup_sub">Exports names, proxies, order, tags and avatars as a JSON file. Proxy passwords are NOT exported by default; tick the box in the export dialog to include them. Logins are not exported; sign in again after restoring.</string>
+    <string name="gs_backup_sub">Export names, proxies, order, tags, text avatars and current sign-in status to JSON. Proxy credentials are excluded by default. Sign-in status is for reference only. Sign in again on a new device.</string>
     <string name="gs_backup_export">Export</string>
     <string name="gs_backup_import">Import</string>
     <string name="backup_warn_title">Export account backup?</string>
-    <string name="backup_warn_msg">By default the file contains proxy addresses without passwords. If you tick the box below, proxy usernames and passwords are included — keep such a file private and never share or upload it.</string>
+    <string name="backup_warn_msg">The backup records whether each account is signed in. It excludes login credentials. Checking the box below saves proxy usernames and passwords in plain text. Keep this file private.</string>
     <string name="backup_include_creds">Include proxy usernames and passwords</string>
     <string name="backup_import_title">Import account backup?</string>
     <string name="backup_import_msg">Import %1$d accounts: %2$d already exist and will be updated, %3$d are new and will be added.</string>

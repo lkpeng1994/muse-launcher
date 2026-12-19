@@ -5,6 +5,7 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /** 账号列表 JSON 编解码（纯 Java，可单元测试）。读取对损坏数据有容错。 */
 final class AccountJsonCodec {
@@ -14,12 +15,21 @@ final class AccountJsonCodec {
 
     /** 序列化失败（理论上不会发生）返回 null，调用方应跳过本次写盘以保留旧数据 */
     static String toJson(List<Account> accounts) {
+        return toJson(accounts, null);
+    }
+
+    /** 仅导出备份时提供登录快照，本地存储和导入均不使用该字段。 */
+    static String toJson(List<Account> accounts, Map<Long, Boolean> loginStatus) {
         try {
             JSONArray arr = new JSONArray();
             for (Account a : accounts) {
                 JSONObject o = new JSONObject();
                 o.put("id", a.id);
                 o.put("name", a.name);
+                if (loginStatus != null) {
+                    Boolean logged = loginStatus.get(a.id);
+                    o.put("logged", logged != null ? logged : JSONObject.NULL);
+                }
                 o.put("avatar", a.avatar);
                 o.put("hasImage", a.hasImage);
                 if (a.shortcutToken != null) o.put("shortcut_token", a.shortcutToken);

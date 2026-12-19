@@ -43,7 +43,7 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 | 🌐 每账号独立代理 | 支持 `http` / `https` / `socks5`，支持**带账密**的代理（以 Android Keystore AES/GCM 加密落盘），切换账号即时生效 |
 | 📡 代理测活与出口 IP | 一键测试代理连通性（10 秒超时，显示耗时、**协议与出口 IP / 国家**），**测活通过才允许保存** |
 | 🔌 Clash 端口探测 | 自动扫描本机 Clash 端口 `7890–7899` 并逐口判定 HTTP / SOCKS5 协议，一键填入 |
-| 💾 账号备份导出 / 导入（v1.6.0） | 全局设置支持 JSON 备份与恢复（默认不含代理账密，显式勾选才包含；导入按 ID 原地更新避免重复建号） |
+| 💾 账号备份导出 / 导入 | 在全局设置中导出 JSON。每个账号的 `logged` 记录导出时的本机判断，`true` 为已登录，`false` 为未登录，`null` 为读取失败。备份不含会话 Cookie，代理账密需勾选才包含。导入按 ID 更新，忽略 `logged`，兼容旧备份。 |
 | 🟢 登录状态识别 | 基于 muse.ai 登录会话 cookie 判断，匿名访问不会误判为已登录 |
 | 🔍 搜索过滤 | 抽屉顶部搜索框，按**名称 + 标签**实时过滤列表和侧栏头像 |
 | 🖼️ 图片头像 | 头像除 1–2 字符 / Emoji（自适应单行不截断）外，支持上传**图片或 SVG**（PNG / JPG / WebP / SVG，自动居中裁方存储） |
@@ -145,7 +145,7 @@ adb shell am start -n com.seekstars.muselauncher/.MainActivity \
 | 🌍 Multi-Language Support (v1.5.1) | Switch between **System / 简体中文 / English** in Global Settings; syncs with both native UI and WebView |
 | 🌐 Per-Account Proxy | Supports `http` / `https` / `socks5` (credentials encrypted at rest via Android Keystore AES/GCM), applied automatically on switch |
 | 📡 Proxy Health Check & Clash Scan | Scans local Clash ports `7890–7899` with per-port HTTP/SOCKS5 protocol detection, and displays protocol + exit IP / country on test |
-| 💾 Account Backup Export / Import (v1.6.0) | Export/import account metadata JSON in Global Settings (credentials excluded by default; idempotent upsert by ID) |
+| 💾 Account Backup Export / Import | Export JSON in Global Settings. Each account’s `logged` field reports local sign-in status at export time (`true`, `false`, or `null` if unreadable). Backups exclude session cookies. Proxy credentials are opt-in. Imports update by ID, ignore `logged`, and accept older files. |
 | 🟢 Session Status Indicator | Detects active `muse.ai` login sessions via `hatch_sess` cookie without false positives |
 | 🖼️ Custom Avatars & Home Shortcuts | 1–2 chars / Emoji or PNG / JPG / WebP / SVG avatars; pin direct-to-fullscreen home screen shortcuts per account |
 | 🌗 Dark / Light Theme Sync | One-tap toggle synced in real time with `muse.ai` web pages |
