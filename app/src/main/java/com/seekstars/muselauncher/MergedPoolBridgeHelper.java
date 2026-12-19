@@ -22,7 +22,8 @@ public final class MergedPoolBridgeHelper {
     public static final String BRIDGE_VERSION = "1.8.1-sidechat";
     public static final String NEW_THREAD_URL = "https://muse.ai/thread/new";
     public static final String VIRTUAL_HANDOFF_PREFIX = "/__muse_pool_handoff__/";
-    public static final String DEFAULT_SUBSCRIPTION_ACTION_ID = "406cd44441421b58cea8309747129141947de9f499";
+    // Public build reference used before the settings bundle is loaded.
+    public static final String DEFAULT_SUBSCRIPTION_ACTION_ID = "40b8543b16fd341fb0eabb78dda06647b09e0e8472";
 
     public static final class HistoryEntry {
         public final String url;
@@ -137,27 +138,44 @@ public final class MergedPoolBridgeHelper {
                 + "    return true;"
                 + "  }catch(e){return false;}"
                 + "}"
-                + "async function discoverSubActionId(){"
-                + "  if(window.__museSubActionId)return window.__museSubActionId;"
+                + "async function discoverSubActionId(f,old){"
                 + "  try{"
-                + "    var res=performance.getEntriesByType('resource');"
-                + "    var re=/createServerReference\\([\"']([0-9a-f]{32,64})[\"'][^)]{0,140}fetchSubscriptionAction/;"
-                + "    for(var i=0;i<res.length;i++){"
-                + "      var u=res[i]&&res[i].name||'';if(u.indexOf('/_next/static/')===-1||u.indexOf('.js')===-1)continue;"
-                + "      try{var r=await fetch(u,{cache:'force-cache'});if(!r.ok)continue;var t=await r.text();if(t.indexOf('fetchSubscriptionAction')===-1)continue;var m=t.match(re);if(m&&m[1]){window.__museSubActionId=m[1];return m[1];}}catch(e){}"
+                // The timing buffer can fill before Settings loads. Check recent DOM scripts first.
+                + "    var res=performance.getEntriesByType('resource').concat(Array.from(document.scripts||[],s=>({name:s.src})));"
+                // Both t.createServerReference(...) and (0,t.createServerReference)(...) occur.
+                + "    var re=/createServerReference\\s*\\)?\\s*\\(\\s*[\"']([0-9a-f]{32,64})[\"'][^)]{0,160}[\"']fetchSubscriptionAction[\"']/;"
+                + "    var seen=new Set();"
+                + "    for(var i=res.length-1;i>=0&&active&&seen.size<40;i--){"
+                + "      var u=res[i]&&res[i].name||'';"
+                + "      if(!u.startsWith(location.origin+'/_next/static/')||!/[.]js(?:[?#]|$)/.test(u)||seen.has(u))continue;"
+                + "      seen.add(u);"
+                + "      try{var r=await f(u,{cache:'force-cache'});if(!r.ok)continue;"
+                + "        var t=await r.text();if(!t.includes('fetchSubscriptionAction'))continue;"
+                + "        var m=t.match(re);if(m&&m[1]!==old)return m[1];"
+                + "      }catch(e){}"
                 + "    }"
                 + "  }catch(e){}"
-                + "  window.__museSubActionId=DEFAULT_SUB_ACT;return DEFAULT_SUB_ACT;"
+                + "  return old===DEFAULT_SUB_ACT?null:DEFAULT_SUB_ACT;"
+                + "}"
+                + "function requestSubscription(f,actId){"
+                + "  return f('/',{method:'POST',credentials:'include',headers:{'Accept':'text/x-component','Content-Type':'text/plain;charset=UTF-8','Next-Action':actId},body:'[{\"includeAgreement\":false}]'});"
                 + "}"
                 + "async function probeQuota(force){"
                 + "  if(!active||probeInFlight)return;"
                 + "  var now=Date.now();if(!force&&(paused||document.hidden||(now-lastProbeAt)<20000))return;"
                 + "  probeInFlight=true;lastProbeAt=now;"
                 + "  try{"
-                + "    var actId=await discoverSubActionId();"
                 + "    var f=origFetch||window.fetch;"
-                + "    var resp=await f('/',{method:'POST',credentials:'include',headers:{'Accept':'text/x-component','Content-Type':'text/plain;charset=UTF-8','Next-Action':actId},body:'[{\"includeAgreement\":false}]'});"
-                + "    if(resp&&resp.ok){var txt=await resp.text();parseAndEmitSubscriptionText(txt);}"
+                + "    var actId=window.__museSubActionId||DEFAULT_SUB_ACT;"
+                + "    var resp=await requestSubscription(f,actId);"
+                + "    if(resp&&(resp.status===409||resp.status===404)){"
+                + "      delete window.__museSubActionId;"
+                + "      actId=await discoverSubActionId(f,actId);"
+                + "      if(!actId||!active)return;"
+                + "      resp=await requestSubscription(f,actId);"
+                + "    }"
+                + "    if(resp&&resp.ok&&parseAndEmitSubscriptionText(await resp.text())&&actId!==DEFAULT_SUB_ACT)"
+                + "      window.__museSubActionId=actId;"
                 + "  }catch(e){}finally{probeInFlight=false;}"
                 + "}";
     }
