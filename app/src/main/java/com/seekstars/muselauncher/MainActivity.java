@@ -163,6 +163,9 @@ public class MainActivity extends AppCompatActivity {
     private ImageButton btnCollapse;
     private LinearLayout railAvatars;
     private WeeklyQuotaRing selectedRing;
+    private WeeklyQuotaCache drawerQuotaCache;
+    private final List<DrawerAccountQuota> drawerQuotaRows = new ArrayList<>();
+    private final Runnable drawerQuotaTick = this::refreshDrawerQuotas;
     private View selectedRingRow;
     private boolean quotaUiResumed;
     private int railRemaining = WeeklyQuotaRing.UNKNOWN;
@@ -406,6 +409,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         store = new AccountsStore(this);
+        drawerQuotaCache = new WeeklyQuotaCache(new SharedPreferencesStore(this, "drawer_weekly_quota"));
         darkTheme = store.isDarkTheme();
         AppCompatDelegate.setDefaultNightMode(
                 darkTheme ? AppCompatDelegate.MODE_NIGHT_YES : AppCompatDelegate.MODE_NIGHT_NO);
@@ -615,12 +619,18 @@ public class MainActivity extends AppCompatActivity {
         drawerLayout.addDrawerListener(new DrawerLayout.SimpleDrawerListener() {
             @Override
             public void onDrawerOpened(@NonNull View drawerView) {
+                if (drawerView == drawerContent) refreshDrawerQuotas();
                 if (drawerView == drawerContent && taskBoardEnabled && showingTaskTab && taskListDirty) {
                     renderTaskBoard(true);
                 }
                 if (drawerView == drawerContent && sharedSpaceEnabled && showingSharedTab && sharedListDirty) {
                     renderSharedSpace(true);
                 }
+            }
+
+            @Override
+            public void onDrawerClosed(@NonNull View drawerView) {
+                if (drawerView == drawerContent) mainHandler.removeCallbacks(drawerQuotaTick);
             }
         });
         applyThemeToNativeUi();
@@ -2241,6 +2251,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         quotaUiResumed = false;
+        mainHandler.removeCallbacks(drawerQuotaTick);
         clearRailQuota();
         if (currentWebView != null && autoApproveLevel < AutoApproveHelper.LEVEL_FULL_BACKGROUND) {
             currentWebView.onPause();
@@ -3960,6 +3971,7 @@ public class MainActivity extends AppCompatActivity {
             toast(getString(R.string.toast_config_save_failed));
             return;
         }
+        drawerQuotaCache.forget(id);
         try {
             Profile p = profileStore.getProfile(profileName(id));
             if (p != null) {
@@ -4033,6 +4045,7 @@ public class MainActivity extends AppCompatActivity {
                 String cookies = p != null
                         ? p.getCookieManager().getCookie("https://muse.ai/") : null;
                 boolean logged = cookies != null && cookies.contains(AUTH_COOKIE_MARKER);
+                if (!logged) drawerQuotaCache.forget(a.id);
                 if (logged != a.logged) {
                     a.logged = logged;
                     if (store.getCurrentId() == a.id) {
@@ -4059,6 +4072,7 @@ public class MainActivity extends AppCompatActivity {
         Context tc = themedContext();
         selectedRing = null;
         selectedRingRow = null;
+        drawerQuotaRows.clear();
         railAvatars.removeAllViews();
         accountList.removeAllViews();
         String q = query();
@@ -4072,6 +4086,7 @@ public class MainActivity extends AppCompatActivity {
             railAvatars.addView(makeRailAvatar(tc, a));
             accountList.addView(makeDrawerRow(tc, a));
         }
+        refreshDrawerQuotas();
         accCount.setText(getString(R.string.accounts_count_fmt, store.all().size()));
         emptyState.setVisibility(store.all().isEmpty() ? View.VISIBLE : View.GONE);
         drawerEmpty.setVisibility(!q.isEmpty() && shown == 0 ? View.VISIBLE : View.GONE);
@@ -4114,6 +4129,7 @@ public class MainActivity extends AppCompatActivity {
         boolean showAccounts = !showTasks && !showShared;
         if (accountListWrap != null) {
             accountListWrap.setVisibility(showAccounts ? View.VISIBLE : View.GONE);
+            refreshDrawerQuotas();
         }
         if (taskBoardPanel != null) {
             taskBoardPanel.setVisibility(showTasks ? View.VISIBLE : View.GONE);
@@ -4450,6 +4466,8 @@ public class MainActivity extends AppCompatActivity {
         long now = System.currentTimeMillis();
         int remaining = MergedPoolBridgeHelper.remainingWeeklyQuota(ev.weeklyPercentUsed, ev.weeklyQuotaStatus,
                 ev.weeklyResetAtMs, now);
+        drawerQuotaCache.record(id, remaining, ev.weeklyResetAtMs, now);
+        refreshDrawerQuotas();
         showRailQuota(remaining, ev.weeklyResetAtMs);
         if (ev.weeklyResetAtMs > now && ev.weeklyResetAtMs - now < 90_000L) {
             mainHandler.removeCallbacks(railQuotaProbe);
@@ -4527,6 +4545,21 @@ public class MainActivity extends AppCompatActivity {
             switchTo(a.id, true);
         });
         return row;
+    }
+
+    // One timer for the open account drawer. Updating labels never reloads a WebView or switches proxies.
+    private void refreshDrawerQuotas() {
+        mainHandler.removeCallbacks(drawerQuotaTick);
+        if (drawerQuotaRows.isEmpty() || accountListWrap == null
+                || accountListWrap.getVisibility() != View.VISIBLE) return;
+        long now = System.currentTimeMillis();
+        long delay = Long.MAX_VALUE;
+        for (DrawerAccountQuota row : drawerQuotaRows) {
+            delay = Math.min(delay, row.refresh(drawerQuotaCache, now));
+        }
+        if (delay != Long.MAX_VALUE && quotaUiResumed && drawerLayout.isDrawerOpen(drawerContent)) {
+            mainHandler.postDelayed(drawerQuotaTick, delay);
+        }
     }
 
     private View makeDrawerRow(Context tc, Account a) {
@@ -4613,13 +4646,12 @@ public class MainActivity extends AppCompatActivity {
         // 常规态
         row.setBackground(ContextCompat.getDrawable(tc, a.id == store.getCurrentId()
                 ? R.drawable.bg_row_active : R.drawable.bg_row));
-        row.addView(makeTile(tc, a, dp(40), 20f));
 
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        ilp.leftMargin = dp(11);
+        ilp.leftMargin = dp(7);
         info.setLayoutParams(ilp);
 
         TextView name = new TextView(this);
@@ -4629,7 +4661,10 @@ public class MainActivity extends AppCompatActivity {
         name.setTypeface(Typeface.DEFAULT_BOLD);
         name.setMaxLines(1);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        info.addView(name);
+        DrawerAccountQuota quota = new DrawerAccountQuota(tc, a, null, name, colorMuted, false);
+        drawerQuotaRows.add(quota);
+        row.addView(quota.avatar);
+        info.addView(quota);
 
         String status = getString(a.logged ? R.string.status_logged : R.string.status_not_logged);
         SpannableString ss = new SpannableString("●  " + status);
@@ -7581,8 +7616,6 @@ public class MainActivity extends AppCompatActivity {
         rlp.bottomMargin = dp(3);
         row.setLayoutParams(rlp);
 
-        row.addView(makeTile(tc, m, dp(26), 12f));
-
         LinearLayout info = new LinearLayout(tc);
         info.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -7597,7 +7630,10 @@ public class MainActivity extends AppCompatActivity {
         tvName.setTypeface(null, isCur ? Typeface.BOLD : Typeface.NORMAL);
         tvName.setMaxLines(1);
         tvName.setEllipsize(TextUtils.TruncateAt.END);
-        info.addView(tvName);
+        DrawerAccountQuota quota = new DrawerAccountQuota(tc, m, st, tvName, textMuted, true);
+        drawerQuotaRows.add(quota);
+        row.addView(quota.avatar);
+        info.addView(quota);
 
         int tier = MergedPoolStore.classifyMemberTier(pool, m.id, now);
         String dot = tier == MergedPoolStore.TIER_EXHAUSTED ? ("🔴 " + getString(R.string.pool_member_cool))
@@ -7963,6 +7999,9 @@ public class MainActivity extends AppCompatActivity {
             }
         } else if ("QUOTA_STATUS".equals(ev.type)) {
             long now = System.currentTimeMillis();
+            drawerQuotaCache.record(accountId, MergedPoolBridgeHelper.remainingWeeklyQuota(
+                    ev.weeklyPercentUsed, ev.weeklyQuotaStatus, ev.weeklyResetAtMs, now),
+                    ev.weeklyResetAtMs, now);
             mergedPools.updateMemberQuota(pool.id, accountId,
                     ev.weeklyPercentUsed, ev.weeklyQuotaStatus, ev.weeklyResetAtMs,
                     ev.topupBalance, ev.topupTotal, ev.usageLabel, ev.topupLabel, now);

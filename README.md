@@ -115,7 +115,9 @@ adb shell am start -n com.seekstars.muselauncher/.MainActivity \
 
 ### 额度版（可与原版并装）
 
-在已登录的独立账号上，侧栏头像的蓝框长度表示剩余周额度（半圈 = 50%）。灰色虚线表示未知，灰色实线表示已用尽；左侧蓝条始终标记当前选择。
+收起侧栏时，当前已登录的独立账号显示周限圈。展开账号菜单后，每个账号和展开的工作组成员都有自己的周限圈。蓝色长度表示剩余周额度（半圈 = 50%），灰色虚线表示未知，灰色实线表示已用尽。
+
+账号名后显示距离周限重置的时间，例如「2天3小时后重置」。倒计时根据 Muse 返回的重置时间计算。其他账号保留最近一次查询结果，打开菜单不会切换账号或代理。首次使用时，选中每个已登录的独立账号一次以获取数据。退出登录、删除账号或到达重置时间后，旧数据不再显示。
 
 使用 `./gradlew -PsideBySide=true assembleRelease` 构建独立包 `com.seekstars.muselauncher.quota`。安装后显示为「Muse 登录器 · 额度版」，不会覆盖原版，也不会下载原版更新。无需卸载原版。
 
@@ -149,6 +151,7 @@ adb shell am start -n com.seekstars.muselauncher/.MainActivity \
 |---|---|
 | 🔗 Merged Sessions / Workgroup (v1.6.0 · Beta) | Merge multiple isolated accounts into one unified workspace: **weekly-quota-first silent auto-handoff** (never silently spends paid balance while any member has weekly quota; prompts once before using balance only when all weekly quotas are exhausted), **cross-account image & 250 MB streamed video continuation** with native-style context stitching and ephemeral media cleanup, **unified native conversation list** (works in new and existing side chats, surfaces unavailable threads after member changes with one-tap recovery), full config parity (avatar, name, proxy, tags, shortcuts), and a minimal zero-scroll top bar. *Preliminarily tested — please report any issues via GitHub Issues.* |
 | 🔐 True Account Isolation | Dedicated AndroidX WebView `Profile` per account — cookies, storage, and login sessions never mix |
+| Weekly quota in the account drawer | Each account and expanded group member shows its last known weekly quota ring and a reset countdown when available. Select each signed-in account once to populate its data. A dashed ring means unknown, a solid gray ring means depleted. |
 | ↕️ Account Drag-Reorder (v1.6.0) | Long-press to drag-reorder accounts in the drawer or use the overflow **Reorder** menu (Up / Down / Top / Bottom), persisted across restarts (thanks [@does00](https://github.com/does00)) |
 | 🌍 Multi-Language Support (v1.5.1) | Switch between **System / 简体中文 / English** in Global Settings; syncs with both native UI and WebView |
 | 🌐 Per-Account Proxy | Supports `http` / `https` / `socks5` (credentials encrypted at rest via Android Keystore AES/GCM), applied automatically on switch |

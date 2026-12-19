@@ -443,6 +443,12 @@
     <string name="pool_bar_empty_short_fmt">%1$s · 周额0%%</string>
     <string name="rail_quota_remaining">%1$s，剩余周额度 %2$d%%</string>
     <string name="rail_quota_unknown">%1$s，周额度未知</string>
+    <string name="quota_reset_days_hours">%1$d天%2$d小时后重置</string>
+    <string name="quota_reset_days">%1$d天后重置</string>
+    <string name="quota_reset_hours_minutes">%1$d小时%2$d分钟后重置</string>
+    <string name="quota_reset_hours">%1$d小时后重置</string>
+    <string name="quota_reset_minutes">%1$d分钟后重置</string>
+    <string name="quota_reset_soon">1分钟内重置</string>
     <string name="app_name_quota">Muse 登录器 · 额度版</string>
     <string name="quota_import_title">从原版导入账号配置？</string>
     <string name="quota_import_message">在原版「全局设置 → 账号备份」中导出 JSON，再在这里选择该文件。可以导入账号名称、顺序、标签、文字头像和代理配置。登录状态仍保留在原版，在额度版需重新登录。也可稍后到全局设置导入。</string>
