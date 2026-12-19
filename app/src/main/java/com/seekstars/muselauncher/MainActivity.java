@@ -2230,7 +2230,8 @@ public class MainActivity extends AppCompatActivity {
         store.reload();
         checkStoreNotice();
         renderAccounts();
-        refreshLogged(false);
+        // reload() 重建的账号没有运行时登录标记，快速切回也必须重新检查。
+        refreshLogged(true);
         scheduleRailQuotaProbe();
         Account cur = store.findById(store.getCurrentId());
         if (cur != null) ProxyHelper.applyForAccount(cur.id, cur.proxy);
@@ -4520,7 +4521,11 @@ public class MainActivity extends AppCompatActivity {
         dlp.bottomMargin = dp(2);
         wrap.addView(dot, dlp);
 
-        row.setOnClickListener(v -> switchTo(a.id, true));
+        row.setOnClickListener(v -> {
+            // 网页内登录可能没有整页跳转。再点当前头像时允许手动重新识别。
+            if (active && !a.logged) refreshLogged(true);
+            switchTo(a.id, true);
+        });
         return row;
     }
 

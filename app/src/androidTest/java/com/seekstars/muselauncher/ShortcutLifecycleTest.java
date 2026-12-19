@@ -139,6 +139,32 @@ public class ShortcutLifecycleTest {
     }
 
     @Test
+    public void quickResume_rechecksLoginBeforeShowingQuota() throws Exception {
+        // Keep the normal throttle closed for the whole transition, even on slow devices.
+        java.lang.reflect.Field last = MainActivity.class.getDeclaredField("lastLoggedProbeAt");
+        last.setAccessible(true);
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(normalIntent())) {
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED);
+            scenario.onActivity(a -> {
+                try {
+                    last.setLong(a, Long.MAX_VALUE);
+                } catch (IllegalAccessException e) {
+                    throw new AssertionError(e);
+                }
+            });
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+            scenario.onActivity(a -> {
+                try {
+                    assertTrue("reload dropped the runtime login flag without a fresh check",
+                            last.getLong(a) < Long.MAX_VALUE);
+                } catch (IllegalAccessException e) {
+                    throw new AssertionError(e);
+                }
+            });
+        }
+    }
+
+    @Test
     public void resume_rerendersChangedUnloggedNameAndAvatar() {
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(normalIntent())) {
             AccountsStore other = new AccountsStore(context);
