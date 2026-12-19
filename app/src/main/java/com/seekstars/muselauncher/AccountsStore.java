@@ -4,6 +4,7 @@ import android.content.Context;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -275,44 +276,45 @@ public class AccountsStore {
      * id 不存在时追加为新账号（保留原 id，非法 id 时分配新 id）。
      */
     public synchronized int importAccounts(List<Account> imported) {
-        if (imported == null || imported.isEmpty()) return 0;
-        int count = 0;
+        return importAccounts(imported, false).size();
+    }
+
+    /** 不同设备的数字 ID 可能指向不同用户。独立导入时为整批分配新环境，保留本机账号。 */
+    synchronized List<Account> importAccounts(List<Account> imported, boolean separate) {
+        if (imported == null || imported.isEmpty()) return new ArrayList<>();
+        Map<Long, Account> saved = new LinkedHashMap<>();
+        Map<Long, Account> bySourceId = new HashMap<>();
+        // 先预留本批的有效 ID，避免给无 ID 的条目分配重复编号。
+        if (!separate) {
+            for (Account src : imported) {
+                if (src != null && src.id >= nextId && src.id < Long.MAX_VALUE) nextId = src.id + 1;
+            }
+        }
         for (Account src : imported) {
             if (src == null) continue;
             String name = src.name == null || src.name.isEmpty()
                     ? "Muse " + nextId : src.name;
-            Account existing = src.id > 0 ? findById(src.id) : null;
-            if (existing != null) {
-                existing.name = name;
-                existing.avatar = src.avatar == null || src.avatar.isEmpty() ? "m" : src.avatar;
-                existing.hasImage = false;
-                existing.shortcutToken = null;
-                existing.proxy = src.proxy == null ? "" : src.proxy;
-                existing.tags = src.tags != null ? new ArrayList<>(src.tags) : new ArrayList<>();
-                count++;
-                continue;
+            Account a = src.id > 0 ? bySourceId.get(src.id) : null;
+            if (a == null && !separate && src.id > 0) a = findById(src.id);
+            if (a == null) {
+                long id = separate || src.id <= 0 ? nextId++ : src.id;
+                a = new Account(id, name);
+                accounts.add(a);
             }
-            long id = src.id;
-            if (id <= 0) {
-                id = nextId++;
-            } else if (id >= nextId) {
-                nextId = id + 1;
-            }
-            Account a = new Account(id, name);
+            if (src.id > 0) bySourceId.put(src.id, a);
+            a.name = name;
             a.avatar = src.avatar == null || src.avatar.isEmpty() ? "m" : src.avatar;
             a.hasImage = false;
             a.shortcutToken = null;
             a.proxy = src.proxy == null ? "" : src.proxy;
             a.tags = src.tags != null ? new ArrayList<>(src.tags) : new ArrayList<>();
-            accounts.add(a);
-            count++;
+            saved.put(a.id, a);
         }
-        if (count == 0) return 0;
+        if (saved.isEmpty()) return new ArrayList<>();
         if (currentId == -1 || findById(currentId) == null) {
             currentId = accounts.get(0).id;
         }
-        save();
-        return count;
+        return save() ? new ArrayList<>(saved.values()) : new ArrayList<>();
     }
 
     public synchronized void setCurrent(long id) {

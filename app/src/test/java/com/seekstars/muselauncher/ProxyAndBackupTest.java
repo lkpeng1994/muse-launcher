@@ -168,6 +168,69 @@ public class ProxyAndBackupTest {
     }
 
     @Test
+    public void deviceLogin_onlyLocalStatusCountsAndSkippedAccountsRotate() {
+        List<Account> rows = new ArrayList<>(twoAccounts());
+        rows.add(new Account(3, "三号"));
+        rows.get(0).logged = true;
+        Map<Long, Boolean> local = new HashMap<>();
+        local.put(1L, false);
+        local.put(2L, true);
+        local.put(3L, null);
+        assertEquals(Arrays.asList(rows.get(0), rows.get(2)),
+                AccountBackup.pendingLogins(rows, local, -1));
+        assertEquals(Arrays.asList(rows.get(2), rows.get(0)),
+                AccountBackup.pendingLogins(rows, local, 1));
+        local.put(1L, true);
+        assertEquals(Arrays.asList(rows.get(2)), AccountBackup.pendingLogins(rows, local, 1));
+        local.put(3L, true);
+        assertTrue(AccountBackup.pendingLogins(rows, local, 3).isEmpty());
+    }
+
+    @Test
+    public void deviceLogin_importSeparatelyKeepsLocalAccountsAndDeduplicatesFile() {
+        AccountsStoreTest.FakeKv kv = new AccountsStoreTest.FakeKv();
+        AccountsStore store = new AccountsStore(kv);
+        Account local = store.addDefault();
+        local.name = "本机";
+        local.logged = true;
+        local.shortcutToken = "local-only";
+        List<Account> rows = new ArrayList<>(twoAccounts());
+        rows.add(new Account(1, "最后的名称"));
+        List<Account> added = store.importAccounts(rows, true);
+        assertEquals(2, added.size());
+        assertEquals(2L, added.get(0).id);
+        assertEquals(3L, added.get(1).id);
+        assertEquals("最后的名称", added.get(0).name);
+        assertEquals("二号", added.get(1).name);
+        assertFalse(added.get(0).logged);
+        assertTrue(local.logged);
+        assertEquals("local-only", local.shortcutToken);
+        AccountsStore restored = new AccountsStore(kv);
+        assertEquals("本机", restored.findById(1).name);
+        assertEquals(1L, restored.getCurrentId());
+        assertEquals(4L, restored.addDefault().id);
+    }
+
+    @Test
+    public void deviceLogin_failedSaveDoesNotStartSignIn() {
+        AccountsStore store = new AccountsStore(new AccountsStoreTest.FakeKv() {
+            @Override public boolean commitAll(Map<String, Object> values) { return false; }
+        });
+        assertTrue(store.importAccounts(twoAccounts(), true).isEmpty());
+        assertTrue(store.all().isEmpty());
+    }
+
+    @Test
+    public void deviceLogin_missingIdsDoNotCollideWithLaterImportedAccounts() {
+        AccountsStore store = new AccountsStore(new AccountsStoreTest.FakeKv());
+        List<Account> batch = store.importAccounts(Arrays.asList(
+                new Account(0, "无编号"), new Account(1, "有编号")), false);
+        assertEquals(2, batch.size());
+        assertEquals(2L, batch.get(0).id);
+        assertEquals(1L, batch.get(1).id);
+    }
+
+    @Test
     public void backup_exportOptInKeepsCredentials() {
         String json = AccountBackup.exportJson(twoAccounts(), true);
         assertNotNull(json);

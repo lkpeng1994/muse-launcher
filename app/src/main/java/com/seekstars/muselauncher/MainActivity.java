@@ -128,6 +128,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -319,6 +320,7 @@ public class MainActivity extends AppCompatActivity {
     private ActivityResultLauncher<String> backupExportLauncher;
     private ActivityResultLauncher<String[]> backupImportLauncher;
     private boolean pendingExportIncludeCreds = false;
+    private int loginCheckGeneration;
 
     private static final String UPDATE_DOWNLOAD_TOKEN = "__app_update__";
     /** 闲置 30 秒自动回收下载工作线程，不下载时零后台线程常驻 */
@@ -1080,6 +1082,10 @@ public class MainActivity extends AppCompatActivity {
         // 账号备份（导出 / 导入）
         TextView gsBtnBackupExport = content.findViewById(R.id.gsBtnBackupExport);
         TextView gsBtnBackupImport = content.findViewById(R.id.gsBtnBackupImport);
+        content.findViewById(R.id.gsBtnDeviceLogin).setOnClickListener(v -> {
+            dialog.dismiss();
+            checkDeviceLogins(new ArrayList<>(store.all()), -1);
+        });
         if (gsBtnBackupExport != null) {
             gsBtnBackupExport.setOnClickListener(v -> {
                 dialog.dismiss();
@@ -2523,11 +2529,13 @@ public class MainActivity extends AppCompatActivity {
         pendingExportIncludeCreds = false;
         if (uri == null || store == null) return;
         // 文件选择器返回后 onResume 会重载账号。固定本次列表，分帧读取各自的 Profile。
-        probeBackupChunk(uri, new ArrayList<>(store.all()), includeCreds, new HashMap<>(), 0);
+        List<Account> accounts = new ArrayList<>(store.all());
+        probeAccounts(accounts, new HashMap<>(), 0, status ->
+                writeBackup(uri, AccountBackup.exportJson(accounts, includeCreds, status)));
     }
 
-    private void probeBackupChunk(Uri uri, List<Account> accounts, boolean includeCreds,
-                                  Map<Long, Boolean> status, int start) {
+    private void probeAccounts(List<Account> accounts, Map<Long, Boolean> status, int start,
+                               Consumer<Map<Long, Boolean>> done) {
         int end = Math.min(start + PROBE_CHUNK, accounts.size());
         for (int i = start; i < end; i++) {
             long id = accounts.get(i).id;
@@ -2535,10 +2543,13 @@ public class MainActivity extends AppCompatActivity {
         }
         if (end < accounts.size()) {
             mainHandler.postDelayed(() ->
-                    probeBackupChunk(uri, accounts, includeCreds, status, end), 16);
+                    probeAccounts(accounts, status, end, done), 16);
             return;
         }
-        String json = AccountBackup.exportJson(accounts, includeCreds, status);
+        done.accept(status);
+    }
+
+    private void writeBackup(Uri uri, String json) {
         if (json == null) {
             toast(getString(R.string.toast_backup_export_failed));
             return;
@@ -2578,24 +2589,92 @@ public class MainActivity extends AppCompatActivity {
             }
             AccountBackup.ImportSummary summary =
                     AccountBackup.summarize(store.all(), parsed);
-            new AlertDialog.Builder(this)
+            AlertDialog.Builder confirm = new AlertDialog.Builder(this)
                     .setTitle(R.string.backup_import_title)
                     .setMessage(getString(R.string.backup_import_msg,
                             summary.total, summary.update, summary.add))
                     .setNegativeButton(R.string.btn_cancel, null)
-                    .setPositiveButton(R.string.gs_backup_import, (d, w) -> {
-                        int count = store.importAccounts(parsed);
-                        if (count <= 0) {
-                            toast(getString(R.string.toast_backup_import_corrupt));
-                            return;
-                        }
-                        renderAccounts();
-                        toast(getString(R.string.toast_backup_import_ok, count));
-                    })
-                    .show();
+                    .setPositiveButton(summary.update > 0 ? R.string.backup_update_by_id
+                            : R.string.gs_backup_import, (d, w) -> finishImport(parsed, false));
+            if (summary.update > 0) {
+                confirm.setMessage(getString(R.string.backup_id_conflict, summary.update, summary.total))
+                        .setNeutralButton(R.string.backup_separate,
+                                (d, w) -> finishImport(parsed, true));
+            }
+            confirm.show();
         } catch (Exception e) {
             toast(getString(R.string.toast_backup_import_failed));
         }
+    }
+
+    private void finishImport(List<Account> parsed, boolean separate) {
+        List<Account> imported = store.importAccounts(parsed, separate);
+        if (imported.isEmpty()) {
+            toast(getString(R.string.toast_backup_import_failed));
+            return;
+        }
+        renderAccounts();
+        toast(getString(R.string.toast_backup_import_ok, imported.size()));
+        checkDeviceLogins(imported, -1);
+    }
+
+    private void checkDeviceLogins(List<Account> accounts, long afterId) {
+        if (afterId < 0) stopDeviceLogin();
+        if (accounts.isEmpty()) {
+            toast(getString(R.string.login_check_empty));
+            return;
+        }
+        int generation = ++loginCheckGeneration;
+        probeAccounts(accounts, new HashMap<>(), 0, status -> {
+            if (generation != loginCheckGeneration || isFinishing() || isDestroyed()) return;
+            List<Account> pending = AccountBackup.pendingLogins(accounts, status, afterId);
+            if (pending.isEmpty()) {
+                stopDeviceLogin();
+                toast(getString(R.string.login_check_complete));
+                return;
+            }
+            if (afterId > 0) {
+                if (pending.get(0).id == afterId) {
+                    toast(getString(R.string.login_check_unconfirmed));
+                }
+                openDeviceLogin(pending, 0);
+                return;
+            }
+            String[] labels = new String[pending.size()];
+            for (int i = 0; i < pending.size(); i++) {
+                Account a = pending.get(i);
+                labels[i] = a.name + "  #" + a.id + (status.get(a.id) == null
+                        ? getString(R.string.login_check_unknown) : "");
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle(getString(R.string.login_check_title, pending.size(), accounts.size()))
+                    .setItems(labels, (d, i) -> openDeviceLogin(pending, i))
+                    .setPositiveButton(R.string.login_check_start, (d, w) -> openDeviceLogin(pending, 0))
+                    .setNegativeButton(R.string.btn_cancel, null)
+                    .show();
+        });
+    }
+
+    private void openDeviceLogin(List<Account> pending, int index) {
+        Account target = pending.get(index);
+        if (!switchTo(target.id, false)) {
+            toast(getString(R.string.login_check_open_failed));
+            return;
+        }
+        View bar = findViewById(R.id.deviceLoginBar);
+        TextView label = bar.findViewById(R.id.deviceLoginName);
+        label.setText(getString(R.string.login_check_current, pending.size(), target.name, target.id));
+        TextView next = bar.findViewById(R.id.deviceLoginNext);
+        next.setText(pending.size() > 1 ? R.string.login_check_next : R.string.login_check_verify);
+        next.setOnClickListener(v -> checkDeviceLogins(pending, target.id));
+        bar.findViewById(R.id.deviceLoginStop).setOnClickListener(v -> stopDeviceLogin());
+        bar.setVisibility(View.VISIBLE);
+    }
+
+    private void stopDeviceLogin() {
+        loginCheckGeneration++;
+        findViewById(R.id.deviceLoginBar).setVisibility(View.GONE);
+        findViewById(R.id.deviceLoginNext).setOnClickListener(null);
     }
 
     private void refreshDownloadDirUi() {
@@ -3841,6 +3920,7 @@ public class MainActivity extends AppCompatActivity {
             return false;
         }
         // 目标准备成功后才发布选中账号，避免失败时画面/代理/账号互相错位。
+        stopDeviceLogin();
         store.setCurrent(id);
         renderAccounts();
         renderSharedSpace(false);
@@ -3927,6 +4007,7 @@ public class MainActivity extends AppCompatActivity {
             toast(getString(R.string.toast_config_save_failed));
             return;
         }
+        stopDeviceLogin();
         try {
             Profile p = profileStore.getProfile(profileName(id));
             if (p != null) {

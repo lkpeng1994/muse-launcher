@@ -572,6 +572,20 @@
                         android:textColor="@color/btn_gray_text"
                         android:textSize="11.5sp"
                         android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/gsBtnDeviceLogin"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1.25"
+                        android:background="@drawable/bg_editbtn"
+                        android:gravity="center"
+                        android:paddingVertical="6dp"
+                        android:text="@string/login_check_action"
+                        android:textColor="@color/blue"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
 

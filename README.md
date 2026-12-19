@@ -86,6 +86,13 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 6. **桌面快捷方式**：配置页底部「创建快捷方式」，系统弹窗确认后桌面出现该账号的图标，点击直达并全屏；
 7. **删除账号**：抽屉里点 🗑️ 二次确认后删除，会同时清掉该账号的全部隔离数据，桌面快捷方式一并失效置灰。
 
+#### 换机登录
+
+1. 旧设备打开「全局设置 → 账号备份 → 导出」，把 JSON 文件传到新设备。旧版备份同样可用。备份不包含 Muse 会话，首次在新设备上使用每个账号仍需登录。
+2. 在新设备的「账号备份」中选择「导入」。如果两台设备的相同编号代表不同账号，选「全部另建」保留本机环境。每次选择都会新建整批账号。只有确定同编号对应同一账号时才选「按 ID 更新」。
+3. 导入后点选一个待确认账号，在 Muse 网页完成登录，点顶部「下一个」。已登录的账号会从清单移除，跳过的账号排到队尾。最后点「检查登录」。
+4. 中途退出后可从「全局设置 → 账号备份 → 换机登录」重新检查本机所有账号。检查只读取本机状态，服务端会话是否有效以网页为准。
+
 #### 配置代理
 
 在配置页的「代理」卡片中填入代理地址，支持以下格式：
@@ -166,6 +173,12 @@ adb shell am start -n com.seekstars.muselauncher/.MainActivity \
 1. Tap **+** in the sidebar or drawer to create a new isolated account environment and open `muse.ai`.
 2. Tap ⚙️ on any account row to configure its avatar, name, proxy (`127.0.0.1:7890`, `http://user:pass@host:port`, `socks5://...`), tags, or pin a home screen shortcut.
 3. Open **Global Settings** at the bottom of the drawer to switch **Language** (`System` / `简体中文` / `English`), toggle theme, configure Auto-Approve (L0–L3), enable Task Board, pick a download folder, or check for updates.
+
+#### Device sign-in
+
+Export JSON from **Global Settings → Account Backup** and import it on the new device. When IDs overlap, **Add as new** creates a separate profile for every imported account each time. Use **Update by ID** only when matching IDs refer to the same user.
+
+Choose a pending account, sign in on the Muse page, then tap **Next**. Skipped accounts move to the end. Tap **Check sign-in** on the last account. Open **Device sign-in** in Account Backup to recheck all local profiles. The check uses local status only. Sessions are not transferred.
 
 ### 🛠️ Build from Source
 

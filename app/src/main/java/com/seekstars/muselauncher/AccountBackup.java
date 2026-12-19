@@ -80,6 +80,24 @@ public final class AccountBackup {
         return AccountJsonCodec.fromJsonOrNull(raw);
     }
 
+    /** 仅以本机新探测的结果筛选。跳过的账号排到队尾，读失败的仍需人工确认。 */
+    static List<Account> pendingLogins(List<Account> accounts, Map<Long, Boolean> status,
+                                       long afterId) {
+        List<Account> pending = new ArrayList<>();
+        int start = 0;
+        for (int i = 0; i < accounts.size(); i++) {
+            if (accounts.get(i).id == afterId) {
+                start = i + 1;
+                break;
+            }
+        }
+        for (int i = 0; i < accounts.size(); i++) {
+            Account a = accounts.get((start + i) % accounts.size());
+            if (!Boolean.TRUE.equals(status.get(a.id))) pending.add(a);
+        }
+        return pending;
+    }
+
     /** 导入前确认弹窗用的统计：总数 / 已存在（按 id 覆盖更新）/ 新增。 */
     public static final class ImportSummary {
         public final int total;
