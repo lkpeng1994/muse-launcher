@@ -441,4 +441,11 @@
     <string name="pool_bar_weekly_short_fmt">%1$s · %2$d%%</string>
     <string name="pool_bar_balance_short_fmt">%1$s · Balance</string>
     <string name="pool_bar_empty_short_fmt">%1$s · 0%%</string>
+    <string name="rail_quota_remaining">%1$s, weekly quota remaining: %2$d%%</string>
+    <string name="rail_quota_unknown">%1$s, weekly quota unknown</string>
+    <string name="app_name_quota">Muse Launcher · Quota</string>
+    <string name="quota_import_title">Import settings from Muse Launcher?</string>
+    <string name="quota_import_message">In the original app, open Global settings → Account backup → Export. Choose that JSON file here to import account names, order, tags, text avatars and proxy settings. Login sessions stay in the original app; sign in again here. You can also import later from Global settings.</string>
+    <string name="quota_import_skip">Skip</string>
+    <string name="quota_import_pick">Choose backup</string>
 </resources>

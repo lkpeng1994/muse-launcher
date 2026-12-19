@@ -112,37 +112,10 @@ public final class MergedPoolBridgeHelper {
         return "(function(){try{if(window.__musePoolBridge&&window.__musePoolBridge.setPaused){window.__musePoolBridge.setPaused(" + (paused ? "true" : "false") + ");}}catch(e){}})();";
     }
 
-    public static String buildStartBridgeScript(String poolId, String poolName, long accountId) {
-        String jsPoolId = JSONObject.quote(poolId == null ? "" : poolId);
-        String jsPoolName = JSONObject.quote(poolName == null ? "" : poolName);
-        return "(function(){"
-                + "'use strict';"
-                + "var VER='" + BRIDGE_VERSION + "';"
-                + "var POOL_ID=" + jsPoolId + ";"
-                + "var POOL_NAME=" + jsPoolName + ";"
-                + "var ACCT_ID=" + accountId + ";"
-                + "var prevItems=(window.__musePoolBridge&&window.__musePoolBridge._mergedItems)||[];"
-                + "var prevHeader=(window.__musePoolBridge&&window.__musePoolBridge._mergedHeader)||'';"
-                + "var prevGuard=(window.__musePoolBridge&&window.__musePoolBridge._quotaGuard)||'allow';"
-                + "if(window.__musePoolBridge&&window.__musePoolBridge.stop){try{window.__musePoolBridge.stop();}catch(e){}}"
-                + "var active=true,paused=false,lastQuotaAt=0,lastProbeAt=0,lastTurnProbeAt=0,probeInFlight=false,lastTitleSig='',lastHistorySig='',lastMissingPath='',pollTimer=null,quotaTimer=null,domObserver=null,origFetch=null,closeDrawerOnResume=false,autoOpenTimer=null;"
-                + "var mergedItems=prevItems,mergedHeader=prevHeader,quotaGuard=prevGuard,bypassGuardOnce=false;"
-                + "var DEFAULT_SUB_ACT='" + DEFAULT_SUBSCRIPTION_ACTION_ID + "';"
-                + "var RE_NEW_CHAT=/(新旁聊|发起旁聊|new\\s*side\\s*chat|new\\s*chat|new\\s*thread|新建对话|新对话)/i;"
-                + "var RE_QUOTA=/(已用完使用额度|使用额度已用完|你的使用额度已用完|out\\s*of\\s*usage|out_of_credits|quota\\s*exceeded|rate\\s*limit|limit\\s*reached|out\\s*of\\s*credits|insufficient\\s*credits|too\\s*many\\s*requests|usage\\s*limit|额度不足|额度已用完|次数已用完|次数用完|点数不足|积分不足|今日已达上限|达到上限|请求过于频繁)/i;"
-                + "var RE_OOC_CHIP=/^(已用完使用额度|已用完。|Out of usage\\.?)$/i;"
-                + "var RE_MISSING=/(找不到.*(对话|聊天|会话|页面)|对话不存在|会话不存在|无权访问|thread\\s*not\\s*found|chat\\s*not\\s*found|conversation\\s*not\\s*found)/i;"
-                + "function emit(obj){"
-                + "  if(!active||!obj||!obj.type)return;"
-                + "  obj.__musePool=true;obj.poolId=POOL_ID;obj.accountId=obj.accountId||ACCT_ID;"
-                + "  var raw=JSON.stringify(obj);"
-                + "  try{if(window.MusePool&&typeof window.MusePool.onPoolEvent==='function'){window.MusePool.onPoolEvent(raw);return;}}catch(e){}"
-                + "  try{if(window.chrome&&window.chrome.webview&&typeof window.chrome.webview.postMessage==='function'){window.chrome.webview.postMessage(raw);}}catch(e){}"
-                + "}"
-                + "function emitQuota(detail){var now=Date.now();if(now-lastQuotaAt<10000)return;lastQuotaAt=now;emit({type:'QUOTA_DETECTED',detail:String(detail||'').slice(0,180)});setTimeout(function(){probeQuota(true);},350);}"
-                + "function readComposerDraft(){try{var boxes=document.querySelectorAll('textarea,[contenteditable=\"true\"][role=\"textbox\"],[contenteditable=\"true\"]');for(var b=boxes.length-1;b>=0;b--){var r=boxes[b].getBoundingClientRect();if(r&&r.width>10&&r.height>10){return ((boxes[b].tagName==='TEXTAREA'?boxes[b].value:boxes[b].textContent)||'').trim();}}}catch(e){}return '';}"
-                + "function isSendBtn(b){if(!b)return false;var aria=(b.getAttribute('aria-label')||'').trim();var sig=[aria,b.getAttribute('title'),b.getAttribute('data-testid'),b.innerText].join(' ').trim();if(/(语音|附加|返回|停止|voice|attach|back|upload|mic|stop)/i.test(sig))return false;return /^(发送|提交|send|submit)$/i.test(aria)||/(发送消息|发送提示|\\bsend\\b)/i.test(sig);}"
-                + "function triggerSendNow(){try{var btns=Array.prototype.slice.call(document.querySelectorAll('button,[role=\"button\"],input[type=\"submit\"]'));for(var j=btns.length-1;j>=0;j--){var b=btns[j];var r=b.getBoundingClientRect();if(!r||r.width<10||r.height<10)continue;if(isSendBtn(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true'){bypassGuardOnce=true;b.click();setTimeout(function(){bypassGuardOnce=false;},600);return true;}}}catch(e){}return false;}"
+    // Shared with the passive rail indicator. Pool-only routing/guard logic is never
+    // installed for standalone accounts.
+    private static String subscriptionProbeFunctions() {
+        return ""
                 + "function parseAndEmitSubscriptionText(txt){"
                 + "  if(!active||!txt||txt.indexOf('\"subscription\"')===-1)return false;"
                 + "  try{"
@@ -186,7 +159,70 @@ public final class MergedPoolBridgeHelper {
                 + "    var resp=await f('/',{method:'POST',credentials:'include',headers:{'Accept':'text/x-component','Content-Type':'text/plain;charset=UTF-8','Next-Action':actId},body:'[{\"includeAgreement\":false}]'});"
                 + "    if(resp&&resp.ok){var txt=await resp.text();parseAndEmitSubscriptionText(txt);}"
                 + "  }catch(e){}finally{probeInFlight=false;}"
+                + "}";
+    }
+
+    /** Unknown/expired is not zero. Only an explicit exhaustion status overrides a percentage. */
+    static int remainingWeeklyQuota(int used, String status, long resetAt, long now) {
+        if (resetAt > 0 && resetAt <= now) return -1;
+        String normalized = status == null ? "" : status.trim().toUpperCase(Locale.ROOT);
+        switch (normalized) {
+            case "EXHAUSTED": case "DEPLETED": case "LIMIT_REACHED": case "OUT_OF_CREDITS":
+            case "OUT_OF_QUOTA": case "QUOTA_EXCEEDED": case "EMPTY": case "ZERO":
+                return 0;
+            case "UNLIMITED":
+                return 100;
+            default:
+                return used >= 0 && used <= 100 ? 100 - used : -1;
+        }
+    }
+
+    /** One read-only subscription request in the selected account's own WebView. */
+    static String buildRailQuotaProbeScript(String token) {
+        return "(function(){'use strict';"
+                + "if(location.origin!=='https://muse.ai'||document.hidden)return;"
+                + "var active=true,paused=false,probeInFlight=false,lastProbeAt=0,origFetch=null;"
+                + "var DEFAULT_SUB_ACT='" + DEFAULT_SUBSCRIPTION_ACTION_ID + "';"
+                + "function emit(data){window.MusePool.onPoolEvent(JSON.stringify({"
+                + "__musePool:true,type:'RAIL_WEEKLY_QUOTA',token:" + JSONObject.quote(token) + ","
+                + "weeklyPercentUsed:data.weeklyPercentUsed,weeklyQuotaStatus:data.weeklyQuotaStatus,"
+                + "weeklyResetAtMs:data.weeklyResetAtMs}));}"
+                + subscriptionProbeFunctions()
+                + "probeQuota(true);})();";
+    }
+
+    public static String buildStartBridgeScript(String poolId, String poolName, long accountId) {
+        String jsPoolId = JSONObject.quote(poolId == null ? "" : poolId);
+        String jsPoolName = JSONObject.quote(poolName == null ? "" : poolName);
+        return "(function(){"
+                + "'use strict';"
+                + "var VER='" + BRIDGE_VERSION + "';"
+                + "var POOL_ID=" + jsPoolId + ";"
+                + "var POOL_NAME=" + jsPoolName + ";"
+                + "var ACCT_ID=" + accountId + ";"
+                + "var prevItems=(window.__musePoolBridge&&window.__musePoolBridge._mergedItems)||[];"
+                + "var prevHeader=(window.__musePoolBridge&&window.__musePoolBridge._mergedHeader)||'';"
+                + "var prevGuard=(window.__musePoolBridge&&window.__musePoolBridge._quotaGuard)||'allow';"
+                + "if(window.__musePoolBridge&&window.__musePoolBridge.stop){try{window.__musePoolBridge.stop();}catch(e){}}"
+                + "var active=true,paused=false,lastQuotaAt=0,lastProbeAt=0,lastTurnProbeAt=0,probeInFlight=false,lastTitleSig='',lastHistorySig='',lastMissingPath='',pollTimer=null,quotaTimer=null,domObserver=null,origFetch=null,closeDrawerOnResume=false,autoOpenTimer=null;"
+                + "var mergedItems=prevItems,mergedHeader=prevHeader,quotaGuard=prevGuard,bypassGuardOnce=false;"
+                + "var DEFAULT_SUB_ACT='" + DEFAULT_SUBSCRIPTION_ACTION_ID + "';"
+                + "var RE_NEW_CHAT=/(新旁聊|发起旁聊|new\\s*side\\s*chat|new\\s*chat|new\\s*thread|新建对话|新对话)/i;"
+                + "var RE_QUOTA=/(已用完使用额度|使用额度已用完|你的使用额度已用完|out\\s*of\\s*usage|out_of_credits|quota\\s*exceeded|rate\\s*limit|limit\\s*reached|out\\s*of\\s*credits|insufficient\\s*credits|too\\s*many\\s*requests|usage\\s*limit|额度不足|额度已用完|次数已用完|次数用完|点数不足|积分不足|今日已达上限|达到上限|请求过于频繁)/i;"
+                + "var RE_OOC_CHIP=/^(已用完使用额度|已用完。|Out of usage\\.?)$/i;"
+                + "var RE_MISSING=/(找不到.*(对话|聊天|会话|页面)|对话不存在|会话不存在|无权访问|thread\\s*not\\s*found|chat\\s*not\\s*found|conversation\\s*not\\s*found)/i;"
+                + "function emit(obj){"
+                + "  if(!active||!obj||!obj.type)return;"
+                + "  obj.__musePool=true;obj.poolId=POOL_ID;obj.accountId=obj.accountId||ACCT_ID;"
+                + "  var raw=JSON.stringify(obj);"
+                + "  try{if(window.MusePool&&typeof window.MusePool.onPoolEvent==='function'){window.MusePool.onPoolEvent(raw);return;}}catch(e){}"
+                + "  try{if(window.chrome&&window.chrome.webview&&typeof window.chrome.webview.postMessage==='function'){window.chrome.webview.postMessage(raw);}}catch(e){}"
                 + "}"
+                + "function emitQuota(detail){var now=Date.now();if(now-lastQuotaAt<10000)return;lastQuotaAt=now;emit({type:'QUOTA_DETECTED',detail:String(detail||'').slice(0,180)});setTimeout(function(){probeQuota(true);},350);}"
+                + "function readComposerDraft(){try{var boxes=document.querySelectorAll('textarea,[contenteditable=\"true\"][role=\"textbox\"],[contenteditable=\"true\"]');for(var b=boxes.length-1;b>=0;b--){var r=boxes[b].getBoundingClientRect();if(r&&r.width>10&&r.height>10){return ((boxes[b].tagName==='TEXTAREA'?boxes[b].value:boxes[b].textContent)||'').trim();}}}catch(e){}return '';}"
+                + "function isSendBtn(b){if(!b)return false;var aria=(b.getAttribute('aria-label')||'').trim();var sig=[aria,b.getAttribute('title'),b.getAttribute('data-testid'),b.innerText].join(' ').trim();if(/(语音|附加|返回|停止|voice|attach|back|upload|mic|stop)/i.test(sig))return false;return /^(发送|提交|send|submit)$/i.test(aria)||/(发送消息|发送提示|\\bsend\\b)/i.test(sig);}"
+                + "function triggerSendNow(){try{var btns=Array.prototype.slice.call(document.querySelectorAll('button,[role=\"button\"],input[type=\"submit\"]'));for(var j=btns.length-1;j>=0;j--){var b=btns[j];var r=b.getBoundingClientRect();if(!r||r.width<10||r.height<10)continue;if(isSendBtn(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true'){bypassGuardOnce=true;b.click();setTimeout(function(){bypassGuardOnce=false;},600);return true;}}}catch(e){}return false;}"
+                + subscriptionProbeFunctions()
                 + "function onKeyDownCapture(e){"
                 + "  if(!active||bypassGuardOnce||quotaGuard==='allow'||!e)return;"
                 + "  if(e.isComposing||e.key!=='Enter'||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey)return;"

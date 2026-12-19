@@ -113,6 +113,14 @@ adb shell am start -n com.seekstars.muselauncher/.MainActivity \
 
 常用参数：`--ez show_drawer true`、`--el start_account <id>`、`--ez fullscreen true/false`、`--ez dark_theme true/false`、`--el open_config <id>`、`--es proxy_preset '<url>'`、`--ez proxy_autotest true`、`--ez proxy_save true`、`--es search_query '<kw>'`、`--ez add_account true`、`--el del_account <id>`、`--ez dump_auth true`。
 
+### 额度版（可与原版并装）
+
+在已登录的独立账号上，侧栏头像的蓝框长度表示剩余周额度（半圈 = 50%）。灰色虚线表示未知，灰色实线表示已用尽；左侧蓝条始终标记当前选择。
+
+使用 `./gradlew -PsideBySide=true assembleRelease` 构建独立包 `com.seekstars.muselauncher.quota`。安装后显示为「Muse 登录器 · 额度版」，不会覆盖原版，也不会下载原版更新。无需卸载原版。
+
+先在原版「全局设置 → 账号备份 → 导出」保存 JSON，首次打开额度版时选「选择备份文件」，核对数量后导入；也可跳过，稍后在设置中导入。登录会话不跨应用迁移，额度版的每个账号需要重新登录；原版登录不受影响。
+
 ### 🛠️ 本地构建
 
 ```bash

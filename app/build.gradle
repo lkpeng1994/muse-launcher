@@ -2,17 +2,25 @@ plugins {
     id 'com.android.application'
 }
 
+def sideBySide = providers.gradleProperty("sideBySide").map { it.toBoolean() }.orElse(false).get()
+
 android {
     namespace 'com.seekstars.muselauncher'
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.seekstars.muselauncher"
+        applicationId (sideBySide ? "com.seekstars.muselauncher.quota" : "com.seekstars.muselauncher")
+        buildConfigField "boolean", "SIDE_BY_SIDE", sideBySide.toString()
         minSdk 29
         targetSdk 34
         versionCode 9
         versionName "1.6.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    if (sideBySide) {
+        sourceSets.debug.manifest.srcFile 'src/sideBySide/AndroidManifest.xml'
+        sourceSets.release.manifest.srcFile 'src/sideBySide/AndroidManifest.xml'
     }
 
     testBuildType project.findProperty('testBuildType') ?: 'debug'

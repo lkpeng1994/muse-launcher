@@ -162,6 +162,17 @@ public class MainActivity extends AppCompatActivity {
     private ImageButton btnDrawerThemeToggle;
     private ImageButton btnCollapse;
     private LinearLayout railAvatars;
+    private WeeklyQuotaRing selectedRing;
+    private View selectedRingRow;
+    private boolean quotaUiResumed;
+    private int railRemaining = WeeklyQuotaRing.UNKNOWN;
+    private long railResetAt;
+    private String railProbeToken;
+    private final Runnable railQuotaProbe = this::probeSelectedRailQuota;
+    private final Runnable railQuotaTimeout = () -> {
+        railProbeToken = null;
+        showRailQuota(WeeklyQuotaRing.UNKNOWN, 0);
+    };
     private LinearLayout accountList;
     private long draggingAccountId = -1;
     private boolean dragDropHandled;
@@ -537,12 +548,14 @@ public class MainActivity extends AppCompatActivity {
         refreshDownloadDirUi();
         refreshUpdateCardUi();
         // 冷启动满 24 小时延迟 3.5 秒静默检查一次更新，避免与首屏网页加载争抢带宽
-        mainHandler.postDelayed(() -> {
-            if (!isFinishing() && !isDestroyed() && store != null
-                    && AppUpdateHelper.shouldAutoCheck(store.getLastUpdateCheckAt(), System.currentTimeMillis())) {
-                checkForUpdates(false);
-            }
-        }, 3500L);
+        if (!BuildConfig.SIDE_BY_SIDE) {
+            mainHandler.postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed() && store != null
+                        && AppUpdateHelper.shouldAutoCheck(store.getLastUpdateCheckAt(), System.currentTimeMillis())) {
+                    checkForUpdates(false);
+                }
+            }, 3500L);
+        }
 
         btnRailExpand.setOnClickListener(v -> drawerLayout.openDrawer(drawerContent));
         btnCollapse.setOnClickListener(v -> drawerLayout.closeDrawer(drawerContent));
@@ -683,6 +696,8 @@ public class MainActivity extends AppCompatActivity {
         if (savedInstanceState == null && launchIntent != null && !shortcutIntent)
             handleLaunchExtras(launchIntent);
         if (shortcutIntent) consumeShortcutIntent(launchIntent);
+        if (BuildConfig.SIDE_BY_SIDE && !shortcutIntent && savedInstanceState == null
+                && store.all().isEmpty()) offerSideBySideImport();
     }
 
     @Override
@@ -761,7 +776,7 @@ public class MainActivity extends AppCompatActivity {
                 openConfig(cfgId, cmd.proxyPreset, cmd.proxyAutoTest, cmd.proxySave);
             }
         }
-        if (launchIntent != null && launchIntent.getBooleanExtra("preview_update_dialog", false)) {
+        if (!BuildConfig.SIDE_BY_SIDE && launchIntent != null && launchIntent.getBooleanExtra("preview_update_dialog", false)) {
             AppUpdateHelper.ReleaseInfo sample = new AppUpdateHelper.ReleaseInfo(
                     "v1.4", "1.4", "Muse Launcher v1.4",
                     "• 新增：应用内一键检查更新与代理下载安装\n• 新增：可配置自定义下载目录与悬浮实时进度卡\n• 新增：长按图片保存、顶部渐变加载条与视频真全屏\n• 优化：后台延迟回收与 R8 精简（安装包缩至 1.4 MB）",
@@ -891,6 +906,7 @@ public class MainActivity extends AppCompatActivity {
         TextView gsDownloadPath = content.findViewById(R.id.gsDownloadPath);
         TextView gsBtnResetDir = content.findViewById(R.id.gsBtnResetDir);
         TextView gsBtnPickDir = content.findViewById(R.id.gsBtnPickDir);
+        if (BuildConfig.SIDE_BY_SIDE) content.findViewById(R.id.gsCardUpdate).setVisibility(View.GONE);
         TextView gsUpdateSub = content.findViewById(R.id.gsUpdateSub);
         TextView gsBtnCheckUpdate = content.findViewById(R.id.gsBtnCheckUpdate);
         TextView gsBtnClose = content.findViewById(R.id.gsBtnClose);
@@ -1600,6 +1616,7 @@ public class MainActivity extends AppCompatActivity {
         wv.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                if (view == currentWebView) clearRailQuota();
                 if (webErrored.get((int) a.id, false)) {
                     // 新一次加载开始：清错误标记，失败会由 onReceivedError 重新置位
                     webErrored.put((int) a.id, false);
@@ -1655,6 +1672,7 @@ public class MainActivity extends AppCompatActivity {
                         Math.max(0, MIN_SPLASH_MS - elapsed));
                 if (MuseUrlHelper.isMusePage(url)) {
                     refreshLogged(false);
+                    scheduleRailQuotaProbe();
                 }
             }
 
@@ -2202,6 +2220,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        quotaUiResumed = true;
         if (store == null || drawerLayout == null) return;
         inBackground = false;
         cancelDelayedEviction();
@@ -2212,6 +2231,7 @@ public class MainActivity extends AppCompatActivity {
         checkStoreNotice();
         renderAccounts();
         refreshLogged(false);
+        scheduleRailQuotaProbe();
         Account cur = store.findById(store.getCurrentId());
         if (cur != null) ProxyHelper.applyForAccount(cur.id, cur.proxy);
         else ProxyHelper.apply("");
@@ -2219,6 +2239,8 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        quotaUiResumed = false;
+        clearRailQuota();
         if (currentWebView != null && autoApproveLevel < AutoApproveHelper.LEVEL_FULL_BACKGROUND) {
             currentWebView.onPause();
         }
@@ -2536,6 +2558,19 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /** Only explicit document-picker output is read; the original app and its login remain untouched. */
+    private void offerSideBySideImport() {
+        android.content.SharedPreferences prefs = getSharedPreferences("quota_setup", MODE_PRIVATE);
+        if (prefs.getBoolean("import_offered", false)) return;
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.quota_import_title)
+                .setMessage(R.string.quota_import_message)
+                .setNegativeButton(R.string.quota_import_skip, null)
+                .setPositiveButton(R.string.quota_import_pick, (d, w) -> importBackup())
+                .show();
+        prefs.edit().putBoolean("import_offered", true).apply();
+    }
+
     private void importBackup() {
         if (backupImportLauncher == null) return;
         try {
@@ -2567,12 +2602,13 @@ public class MainActivity extends AppCompatActivity {
                             summary.total, summary.update, summary.add))
                     .setNegativeButton(R.string.btn_cancel, null)
                     .setPositiveButton(R.string.gs_backup_import, (d, w) -> {
+                        boolean openFirst = BuildConfig.SIDE_BY_SIDE && store.all().isEmpty();
                         int count = store.importAccounts(parsed);
                         if (count <= 0) {
                             toast(getString(R.string.toast_backup_import_corrupt));
                             return;
                         }
-                        renderAccounts();
+                        if (!openFirst || !switchTo(store.getCurrentId(), false)) renderAccounts();
                         toast(getString(R.string.toast_backup_import_ok, count));
                     })
                     .show();
@@ -3429,6 +3465,12 @@ public class MainActivity extends AppCompatActivity {
     // ---------- 应用内在线检查更新与一键安装（方案 A） ----------
 
     private void refreshUpdateCardUi() {
+        if (BuildConfig.SIDE_BY_SIDE) {
+            if (updateCard != null) updateCard.setVisibility(View.GONE);
+            if (updateBadgeDot != null) updateBadgeDot.setVisibility(View.GONE);
+            if (updateVersionSub != null) updateVersionSub.setText("v" + BuildConfig.VERSION_NAME);
+            return;
+        }
         Context tc = themedContext();
         int textPrimary = ContextCompat.getColor(tc, R.color.text_primary);
         int textMuted = ContextCompat.getColor(tc, R.color.text_muted);
@@ -3482,6 +3524,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void checkForUpdates(boolean userInitiated) {
+        if (BuildConfig.SIDE_BY_SIDE) return;
         if (checkingUpdate || isFinishing() || isDestroyed()) return;
         checkingUpdate = true;
         refreshUpdateCardUi();
@@ -3523,6 +3566,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showUpdateDialog(AppUpdateHelper.ReleaseInfo info) {
+        if (BuildConfig.SIDE_BY_SIDE) return;
         if (info == null || isFinishing() || isDestroyed()) return;
         if (activeUpdateDialog != null) {
             try {
@@ -3603,6 +3647,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void startApkUpdateDownload(AppUpdateHelper.ReleaseInfo info) {
+        if (BuildConfig.SIDE_BY_SIDE) return;
         if (info == null) return;
         if (info.apkUrl == null || info.apkUrl.isEmpty()) {
             toast(getString(R.string.toast_update_no_apk));
@@ -3729,6 +3774,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void requestInstallApk(File apkFile) {
+        if (BuildConfig.SIDE_BY_SIDE) return;
         if (apkFile == null || !apkFile.exists() || isFinishing() || isDestroyed()) return;
         pendingInstallApk = apkFile;
         if (!getPackageManager().canRequestPackageInstalls()) {
@@ -3746,6 +3792,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void launchApkInstaller(File apkFile) {
+        if (BuildConfig.SIDE_BY_SIDE) return;
         if (apkFile == null || !apkFile.exists()) return;
         try {
             Uri uri = FileProvider.getUriForFile(
@@ -3824,6 +3871,7 @@ public class MainActivity extends AppCompatActivity {
             return false;
         }
         // 目标准备成功后才发布选中账号，避免失败时画面/代理/账号互相错位。
+        clearRailQuota();
         store.setCurrent(id);
         renderAccounts();
         renderSharedSpace(false);
@@ -3839,6 +3887,7 @@ public class MainActivity extends AppCompatActivity {
         target.bringToFront();
         target.onResume();
         currentWebView = target;
+        scheduleRailQuotaProbe();
         syncWebViewPoolBridge(target, a.id);
         target.evaluateJavascript(MergedPoolBridgeHelper.buildSetPausedScript(false), null);
         for (Map.Entry<Long, WebView> en : webViews.snapshot().entrySet()) {
@@ -3985,6 +4034,10 @@ public class MainActivity extends AppCompatActivity {
                 boolean logged = cookies != null && cookies.contains(AUTH_COOKIE_MARKER);
                 if (logged != a.logged) {
                     a.logged = logged;
+                    if (store.getCurrentId() == a.id) {
+                        clearRailQuota();
+                        if (logged) scheduleRailQuotaProbe();
+                    }
                     probeChanged = true;
                 }
             } catch (Exception ignored) {
@@ -4003,6 +4056,8 @@ public class MainActivity extends AppCompatActivity {
     private void renderAccounts() {
         if (railAvatars == null || accountList == null) return;
         Context tc = themedContext();
+        selectedRing = null;
+        selectedRingRow = null;
         railAvatars.removeAllViews();
         accountList.removeAllViews();
         String q = query();
@@ -4352,6 +4407,69 @@ public class MainActivity extends AppCompatActivity {
         splash.setVisibility(View.GONE);
     }
 
+    // Standalone accounts have no pool bridge running. Read only their own subscription
+    // from the selected profile, never start pool routing or poll background accounts.
+    private void scheduleRailQuotaProbe() {
+        mainHandler.removeCallbacks(railQuotaProbe);
+        if (quotaUiResumed) mainHandler.postDelayed(railQuotaProbe, 500L);
+    }
+
+    private void clearRailQuota() {
+        mainHandler.removeCallbacks(railQuotaProbe);
+        mainHandler.removeCallbacks(railQuotaTimeout);
+        railProbeToken = null;
+        showRailQuota(WeeklyQuotaRing.UNKNOWN, 0);
+    }
+
+    private boolean canProbeRailQuota(Account a) {
+        return quotaUiResumed && a != null && a.logged && currentWebView != null
+                && currentWebView == webViews.get(a.id)
+                && MuseUrlHelper.isMusePage(currentWebView.getUrl())
+                && (mergedPools == null || mergedPools.findPoolForAccount(a.id) == null);
+    }
+
+    private void probeSelectedRailQuota() {
+        Account a = store == null ? null : store.findById(store.getCurrentId());
+        if (!canProbeRailQuota(a)) return;
+        if (railResetAt > 0 && railResetAt <= System.currentTimeMillis())
+            showRailQuota(WeeklyQuotaRing.UNKNOWN, 0);
+        if (railProbeToken == null) {
+            railProbeToken = UUID.randomUUID().toString();
+            currentWebView.evaluateJavascript(MergedPoolBridgeHelper.buildRailQuotaProbeScript(railProbeToken), null);
+            mainHandler.postDelayed(railQuotaTimeout, 15_000L);
+        }
+        mainHandler.postDelayed(railQuotaProbe, 90_000L);
+    }
+
+    private void receiveRailQuota(long id, MergedPoolBridgeHelper.ParsedPoolEvent ev) {
+        if (!ev.token.equals(railProbeToken) || store == null || store.getCurrentId() != id
+                || !canProbeRailQuota(store.findById(id))) return;
+        mainHandler.removeCallbacks(railQuotaTimeout);
+        railProbeToken = null;
+        long now = System.currentTimeMillis();
+        int remaining = MergedPoolBridgeHelper.remainingWeeklyQuota(ev.weeklyPercentUsed, ev.weeklyQuotaStatus,
+                ev.weeklyResetAtMs, now);
+        showRailQuota(remaining, ev.weeklyResetAtMs);
+        if (ev.weeklyResetAtMs > now && ev.weeklyResetAtMs - now < 90_000L) {
+            mainHandler.removeCallbacks(railQuotaProbe);
+            mainHandler.postDelayed(railQuotaProbe, ev.weeklyResetAtMs - now);
+        }
+    }
+
+    private void showRailQuota(int remaining, long resetAt) {
+        railRemaining = remaining;
+        railResetAt = resetAt;
+        if (selectedRing != null && store != null) applyRailQuota(store.findById(store.getCurrentId()));
+    }
+
+    private void applyRailQuota(Account a) {
+        if (a == null) return;
+        selectedRing.setRemaining(railRemaining);
+        selectedRingRow.setContentDescription(railRemaining == WeeklyQuotaRing.UNKNOWN
+                ? getString(R.string.rail_quota_unknown, a.name)
+                : getString(R.string.rail_quota_remaining, a.name, railRemaining));
+    }
+
     private View makeRailAvatar(Context tc, Account a) {
         boolean active = a.id == store.getCurrentId();
 
@@ -4375,8 +4493,16 @@ public class MainActivity extends AppCompatActivity {
 
         // 外框 44dp + 内头像 36dp，留出完整 2dp 蓝环 + 2dp 呼吸间距，不再被头像本体遮挡
         FrameLayout wrap = new FrameLayout(this);
-        wrap.setBackground(ContextCompat.getDrawable(tc,
-                active ? R.drawable.bg_rail_active : R.drawable.bg_rail_btn));
+        if (active && a.logged) {
+            selectedRing = new WeeklyQuotaRing(tc);
+            selectedRingRow = row;
+            wrap.addView(selectedRing, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            applyRailQuota(a);
+        } else {
+            wrap.setBackground(ContextCompat.getDrawable(tc,
+                    active ? R.drawable.bg_rail_active : R.drawable.bg_rail_btn));
+        }
         row.addView(wrap, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
 
         View tile = makeTile(tc, a, dp(36), 19f);
@@ -7792,7 +7918,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void handlePoolBridgeEvent(long accountId, MergedPoolBridgeHelper.ParsedPoolEvent ev) {
-        if (isFinishing() || isDestroyed() || mergedPools == null) return;
+        if (isFinishing() || isDestroyed()) return;
+        if ("RAIL_WEEKLY_QUOTA".equals(ev.type)) {
+            receiveRailQuota(accountId, ev);
+            return;
+        }
+        if (mergedPools == null) return;
         if ("HANDOFF_SNAPSHOT".equals(ev.type) && !ev.token.isEmpty()) {
             PoolHandoffWaiter waiter = pendingPoolHandoffs.remove(ev.token);
             if (waiter != null) waiter.onSnapshot(ev);
