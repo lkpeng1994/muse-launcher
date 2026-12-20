@@ -139,6 +139,31 @@ public class ShortcutLifecycleTest {
     }
 
     @Test
+    public void loadedPageSurvivesSwitchAndBackgroundWithoutSplash() {
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(normalIntent())) {
+            WebView[] original = new WebView[1];
+            scenario.onActivity(a -> {
+                ViewGroup pages = a.findViewById(R.id.webContainer);
+                WebView page = (WebView) pages.getChildAt(pages.getChildCount() - 1);
+                original[0] = page;
+                // 模拟已加载完成，不依赖测试设备的网络速度。
+                page.getWebViewClient().onPageFinished(page, "about:blank");
+                invoke(a, "switchTo", new Class<?>[]{long.class, boolean.class}, second.id, true);
+                invoke(a, "switchTo", new Class<?>[]{long.class, boolean.class}, first.id, true);
+                assertEquals(View.GONE, a.findViewById(R.id.splash).getVisibility());
+                assertEquals(View.VISIBLE, page.getVisibility());
+            });
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+            scenario.onActivity(a -> {
+                ViewGroup pages = a.findViewById(R.id.webContainer);
+                org.junit.Assert.assertSame(original[0], pages.getChildAt(pages.getChildCount() - 1));
+                assertEquals(View.GONE, a.findViewById(R.id.splash).getVisibility());
+            });
+        }
+    }
+
+    @Test
     public void quickResume_rechecksLoginBeforeShowingQuota() throws Exception {
         // Keep the normal throttle closed for the whole transition, even on slow devices.
         java.lang.reflect.Field last = MainActivity.class.getDeclaredField("lastLoggedProbeAt");

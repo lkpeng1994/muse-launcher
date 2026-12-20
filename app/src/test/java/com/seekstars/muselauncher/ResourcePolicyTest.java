@@ -19,11 +19,13 @@ public class ResourcePolicyTest {
 
     @Test
     public void recommendedWebViewCapacity_scalesWithMemory() {
-        assertEquals(2, ResourcePolicy.recommendedWebViewCapacity(4L * GB, false));
+        assertEquals(2, ResourcePolicy.recommendedWebViewCapacity(3L * GB, false));
+        assertEquals(4, ResourcePolicy.recommendedWebViewCapacity(4L * GB, false));
         assertEquals(2, ResourcePolicy.recommendedWebViewCapacity(8L * GB, true));
         assertEquals(2, ResourcePolicy.recommendedWebViewCapacity(0L, false));
-        assertEquals(3, ResourcePolicy.recommendedWebViewCapacity(6L * GB, false));
-        assertEquals(3, ResourcePolicy.recommendedWebViewCapacity(16L * GB, false));
+        assertEquals(6, ResourcePolicy.recommendedWebViewCapacity(6L * GB, false));
+        assertEquals(10, ResourcePolicy.recommendedWebViewCapacity(7L * GB, false));
+        assertEquals(10, ResourcePolicy.recommendedWebViewCapacity(16L * GB, false));
     }
 
     @Test

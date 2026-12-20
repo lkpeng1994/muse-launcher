@@ -347,6 +347,8 @@ public class MainActivity extends AppCompatActivity {
 
     /** 每个账号一个独立 WebView（Profile 只能在 WebView 初始化前设置一次）；按设备内存动态设定常驻上限 */
     private LruAccountRegistry<WebView> webViews = new LruAccountRegistry<>(3);
+    private final Map<Long, String> resumeChats = new HashMap<>();
+    private long pendingRendererRecovery = -1;
     private final SparseArray<Boolean> webLoaded = new SparseArray<>();
     /** 主框架加载出错标记（错误遮罩依据），重试成功后清除 */
     private final SparseArray<Boolean> webErrored = new SparseArray<>();
@@ -365,7 +367,12 @@ public class MainActivity extends AppCompatActivity {
         if (inBackground && !isFinishing() && !isDestroyed()) {
             AvatarStore.trimMemory();
             AvatarTile.trimMemory();
-            evictInactiveWebViews(true);
+            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(info);
+                if (am.isLowRamDevice() || info.lowMemory) evictInactiveWebViews(true);
+            }
         }
     };
 
@@ -421,6 +428,12 @@ public class MainActivity extends AppCompatActivity {
         }
 
         setContentView(R.layout.activity_main);
+        if (savedInstanceState != null) {
+            long id = savedInstanceState.getLong("resumeAccount", -1);
+            if (id == store.getCurrentId() && store.findById(id) != null) {
+                rememberChat(id, savedInstanceState.getString("resumeChat"));
+            }
+        }
         webViews = new LruAccountRegistry<>(resolveWebViewCapacity());
         checkStoreNotice();
         profileStore = ProfileStore.getInstance();
@@ -711,7 +724,7 @@ public class MainActivity extends AppCompatActivity {
         super.onNewIntent(launchIntent);
         setIntent(launchIntent);
         if (store == null || drawerLayout == null) return;
-        store.reload();
+        if (store.reloadIfChanged()) renderAccounts();
         boolean shortcutIntent = ShortcutsHelper.isShortcutIntent(launchIntent);
         if (shortcutIntent) {
             handleShortcutIntent(launchIntent);
@@ -1584,6 +1597,24 @@ public class MainActivity extends AppCompatActivity {
 
     // ---------- WebView（每账号独立实例） ----------
 
+    private void rememberChat(long id, String url) {
+        String chat = MuseUrlHelper.resumableChat(url);
+        if (chat == null) resumeChats.remove(id);
+        else resumeChats.put(id, chat);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (store == null) return;
+        long id = store.getCurrentId();
+        String chat = resumeChats.get(id);
+        if (chat != null) {
+            outState.putLong("resumeAccount", id);
+            outState.putString("resumeChat", chat);
+        }
+    }
+
     private WebView getOrCreateWebView(final Account a) {
         WebView wv = webViews.get(a.id);
         if (wv != null) return wv;
@@ -1639,6 +1670,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                 super.doUpdateVisitedHistory(view, url, isReload);
+                rememberChat(a.id, url);
                 onWebViewPoolUrlChanged(a.id, url);
                 if (a.id == store.getCurrentId()) {
                     updateBackToMuseButton();
@@ -1707,25 +1739,25 @@ public class MainActivity extends AppCompatActivity {
                         break;
                     }
                 }
-                webViews.remove(crashedId != null ? crashedId : -1L);
-                if (crashedId != null) webLoaded.remove(crashedId.intValue());
-                destroyWebView(view);
+                if (crashedId != null) {
+                    webViews.remove(crashedId);
+                    webLoaded.remove(crashedId.intValue());
+                }
+                // 渲染进程已经退出，不能再向该实例发 stopLoading / loadUrl。
+                webContainer.removeView(view);
+                view.destroy();
 
                 boolean wasCurrent = crashedId != null
                         && crashedId.longValue() == store.getCurrentId();
                 if (wasCurrent) {
                     currentWebView = null;
-                    Account ca = store.findById(crashedId);
-                    WebView nv = ca != null ? getOrCreateWebView(ca) : null;
-                    if (nv != null) {
-                        nv.setVisibility(View.VISIBLE);
-                        currentWebView = nv;
-                    }
+                    if (inBackground) pendingRendererRecovery = crashedId;
+                    else switchTo(crashedId, false);
                     updateBackToMuseButton();
                 }
                 if (crashedId != null) {
-                    Log.i("MuseWebview", "renderer gone, id=" + crashedId + " rebuilt=" + wasCurrent);
-                    toast(getString(R.string.toast_webview_recovered));
+                    Log.i("MuseWebview", "renderer gone, id=" + crashedId + " current=" + wasCurrent);
+                    if (wasCurrent && !inBackground) toast(getString(R.string.toast_webview_recovered));
                 }
                 return true;
             }
@@ -1838,9 +1870,11 @@ public class MainActivity extends AppCompatActivity {
         syncThemeCookie(a.id);
 
         ProxyHelper.applyForAccount(a.id, a.proxy);
+        webLoaded.remove((int) a.id);
+        webErrored.remove((int) a.id);
         loadStartAt.put((int) a.id, SystemClock.uptimeMillis());
         Log.i("MusePerf", "load start id=" + a.id);
-        wv.loadUrl(START_URL);
+        wv.loadUrl(resumeChats.getOrDefault(a.id, START_URL));
         webContainer.addView(wv);
         webViews.put(a.id, wv);
         return wv;
@@ -2232,11 +2266,19 @@ public class MainActivity extends AppCompatActivity {
         cancelDelayedEviction();
         resumeWebViewTimersIfNeeded();
         if (currentWebView != null) currentWebView.onResume();
-        // 元数据刷新不能依赖 Cookie 状态发生变化。
-        store.reload();
-        checkStoreNotice();
-        renderAccounts();
-        // reload() 重建的账号没有运行时登录标记，快速切回也必须重新检查。
+        if (store.reloadIfChanged()) {
+            checkStoreNotice();
+            renderAccounts();
+        } else {
+            refreshRailQuota();
+            refreshDrawerQuotas();
+        }
+        if (pendingRendererRecovery >= 0) {
+            long id = pendingRendererRecovery;
+            pendingRendererRecovery = -1;
+            if (currentWebView == null && id == store.getCurrentId()) switchTo(id, false);
+        }
+        // 登录状态可能独立于配置变化，快速切回也必须重新检查。
         refreshLogged(true);
         scheduleRailQuotaProbe();
         Account cur = store.findById(store.getCurrentId());
@@ -2309,7 +2351,7 @@ public class MainActivity extends AppCompatActivity {
         if (webViews == null || webViews.size() <= 1) return;
         delayedEvictPending = true;
         mainHandler.postDelayed(delayedEvictRunnable, ResourcePolicy.BACKGROUND_EVICT_DELAY_MS);
-        Log.i("MuseWebview", "scheduled delayed eviction in "
+        Log.i("MuseWebview", "scheduled background memory check in "
                 + (ResourcePolicy.BACKGROUND_EVICT_DELAY_MS / 1000L) + "s");
     }
 
@@ -3896,6 +3938,7 @@ public class MainActivity extends AppCompatActivity {
         target.bringToFront();
         target.onResume();
         currentWebView = target;
+        if (!inBackground) resumeWebViewTimersIfNeeded();
         scheduleRailQuotaProbe();
         syncWebViewPoolBridge(target, a.id);
         target.evaluateJavascript(MergedPoolBridgeHelper.buildSetPausedScript(false), null);
@@ -3907,13 +3950,11 @@ public class MainActivity extends AppCompatActivity {
         }
         // M4: LRU 驱逐超出上限的旧账号页面（Profile 数据保留，仅页面状态丢弃）
         boolean markedEvicted = false;
-        for (long evictedId : webViews.touchAndEvict(a.id, target)) {
-            WebView old = webViews.remove(evictedId);
-            if (old != null) {
-                webLoaded.remove((int) evictedId);
-                destroyWebView(old);
-                Log.i("MuseWebview", "lru evict id=" + evictedId);
-            }
+        for (Map.Entry<Long, WebView> entry : webViews.touchAndEvict(a.id, target).entrySet()) {
+            long evictedId = entry.getKey();
+            webLoaded.remove((int) evictedId);
+            destroyWebView(entry.getValue());
+            Log.i("MuseWebview", "lru evict id=" + evictedId);
             if (taskBoardEnabled && taskBoard.hasRunningTask(evictedId)) {
                 taskBoard.markEvicted(evictedId);
                 markedEvicted = true;
@@ -3924,6 +3965,7 @@ public class MainActivity extends AppCompatActivity {
         // 目标页面若处于错误态：自动重新加载，避免停留在无法恢复的错误页（问题 1）
         if (webErrored.get((int) a.id, false)) {
             webErrored.put((int) a.id, false);
+            webLoaded.remove((int) a.id);
             loadStartAt.put((int) a.id, SystemClock.uptimeMillis());
             Log.i("MusePerf", "load reload-on-switch id=" + a.id);
             target.reload();
@@ -3932,7 +3974,8 @@ public class MainActivity extends AppCompatActivity {
         resetPageLoadProgress();
         updateBackToMuseButton();
 
-        if (animate) showSplashFor(a);
+        if (animate && !Boolean.TRUE.equals(webLoaded.get((int) id))) showSplashFor(a);
+        else hideSplash();
         drawerLayout.closeDrawer(drawerContent);
         return true;
     }
@@ -3969,6 +4012,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         drawerQuotaCache.forget(id);
+        resumeChats.remove(id);
         try {
             Profile p = profileStore.getProfile(profileName(id));
             if (p != null) {
@@ -4042,7 +4086,10 @@ public class MainActivity extends AppCompatActivity {
                 String cookies = p != null
                         ? p.getCookieManager().getCookie("https://muse.ai/") : null;
                 boolean logged = cookies != null && cookies.contains(AUTH_COOKIE_MARKER);
-                if (!logged) drawerQuotaCache.forget(a.id);
+                if (!logged) {
+                    drawerQuotaCache.forget(a.id);
+                    resumeChats.remove(a.id);
+                }
                 if (logged != a.logged) {
                     a.logged = logged;
                     if (store.getCurrentId() == a.id) {
@@ -4409,11 +4456,6 @@ public class MainActivity extends AppCompatActivity {
         splash.setVisibility(View.VISIBLE);
         splashShownAt = SystemClock.uptimeMillis();
         webContainer.removeCallbacks(hideSplashRunnable);
-        // 已加载过的账号不会再次触发 onPageFinished，直接短延时收起
-        Boolean loaded = webLoaded.get((int) a.id);
-        if (loaded != null && loaded) {
-            webContainer.postDelayed(hideSplashRunnable, 450);
-        }
         // 兜底：加载异常时也不会卡在过渡层
         webContainer.postDelayed(hideSplashRunnable, SPLASH_TIMEOUT_MS);
     }

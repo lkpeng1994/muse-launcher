@@ -57,7 +57,7 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 | ⚙️ 统一全局设置 | 集中管理外观主题、界面语言、自动审批分级、主任务面板、默认下载目录与版本更新，精简抽屉底部功能区布局 |
 | 🤖 4 档自动审批助手 | 默认关闭，支持 L0–L3 分级控制（含切号同步与全后台保活），优先永久允许，兼容动作动词权限卡与历史记录隔离 |
 | 📋 跨账号主任务面板 | 全局设置内可选开启（默认关闭），实时汇总各账号待审核 / 进行中 / 已完成对话，点击直达对应会话并自动移除 |
-| ⚡ 低资源占用 | 按设备内存动态控制 WebView 上限（2–3 个）、后台延迟 3 分钟自动回收非当前账号、空闲暂停 JS 定时器（保护语音通话与下载）、任务探针闲置零轮询、R8 精简至 ~1.9 MB |
+| ⚡ 切换账号与后台恢复 | 按设备内存保留最近打开的 2～10 个页面，切回已加载的账号直接显示原页面。后台 3 分钟后检查内存，普通设备内存充足时继续保留页面。系统内存紧张时优先释放非当前页面。 |
 | 📎 附件上传与空间支持 | 附件上传支持多选与 `ClipData` 解析、拍照临时文件自动清理，完整支持空间 iframe |
 | 🕵️ UA 伪装 | 去除 WebView 标识，避免 muse.ai 误判为移动端而跳转应用商店 |
 | 🧰 adb 自动化接口 | 提供一组 `am start` 参数，方便脚本批量管理账号 / 配置代理 |
@@ -81,7 +81,7 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 1. **添加账号**：点侧栏底部或抽屉里的 ➕，会新建一个独立无痕环境并自动打开 muse.ai；
 2. **登录**：在页面里正常登录即可，登录态会持久保留在该账号的隔离环境中；
 3. **配置账号**：抽屉里点某账号的 ⚙️ 进入配置页，可设置头像（文字或上传图片 / SVG）、名称、代理、标签；
-4. **切换账号**：点侧栏头像或抽屉行即切，切换时会先应用该账号的代理；
+4. **切换账号**。点侧栏头像或抽屉行直接切换。首次打开、超过保留上限或系统回收后仍需加载。启动器会尝试恢复该账号在 Muse 主站的原对话，未发送的内容和滚动位置可能丢失。
 5. **切换语言**：抽屉底部打开「全局设置」→「界面语言」，可选 `跟随系统` / `简体中文` / `English`；
 6. **桌面快捷方式**：配置页底部「创建快捷方式」，系统弹窗确认后桌面出现该账号的图标，点击直达并全屏；
 7. **删除账号**：抽屉里点 🗑️ 二次确认后删除，会同时清掉该账号的全部隔离数据，桌面快捷方式一并失效置灰。
@@ -164,7 +164,7 @@ adb shell am start -n com.seekstars.muselauncher/.MainActivity \
 | 🌗 Dark / Light Theme Sync | One-tap toggle synced in real time with `muse.ai` web pages |
 | ⚙️ Unified Global Settings | Centralized settings for theme, language, 4-level Auto-Approve Assistant (L0–L3), optional cross-account Task Board, download folder, and in-app GitHub Releases updater |
 | ⬇️ Media Downloads & Floating Return | Streamed downloads (`blob:` / `data:` / `http(s):`) to Gallery or custom folder, long-press image save, and floating "Back to Muse" button on external links |
-| ⚡ Low Resource Footprint | Memory-aware WebView LRU cap, 3-minute idle eviction, JS timer pause when idle (protecting voice calls & downloads), and R8-shrunk APK (~1.9 MB) |
+| ⚡ Account switching and resume | Keep 2–10 recently opened pages based on device memory. After 3 minutes in the background, keep inactive pages unless the device is low on memory or classified as low-RAM. Reopen the original Muse conversation when possible after eviction. |
 
 ### 📦 Installation
 

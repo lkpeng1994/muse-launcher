@@ -1,9 +1,7 @@
 package com.seekstars.muselauncher;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -48,17 +46,16 @@ public class LruAccountRegistry<T> {
 
     /**
      * 放入（或刷新）id 对应的资源并标记为最近使用；若总量超出 maxAlive，
-     * 从最久未用的开始返回应驱逐的 id。返回列表永远不包含 id 本身。
+     * 按最久未用的顺序移交被移除的资源，调用方负责释放，不能再从注册表查找。
      */
-    public List<Long> touchAndEvict(long id, T value) {
+    public Map<Long, T> touchAndEvict(long id, T value) {
         map.put(id, value); // accessOrder=true：put 同时刷新为最新
-        List<Long> evict = new ArrayList<>();
+        Map<Long, T> evict = new LinkedHashMap<>();
         while (map.size() > maxAlive) {
             Long eldest = map.keySet().iterator().next();
             if (eldest == null) break;
             if (eldest == id) break; // 理论不可达（刚 put 的 id 最新），防御性保护
-            evict.add(eldest);
-            map.remove(eldest);
+            evict.put(eldest, map.remove(eldest));
         }
         return evict;
     }

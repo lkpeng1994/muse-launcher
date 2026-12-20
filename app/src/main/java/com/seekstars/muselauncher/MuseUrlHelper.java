@@ -12,6 +12,19 @@ public final class MuseUrlHelper {
     private MuseUrlHelper() {
     }
 
+    /** 仅恢复主站的对话路径。丢弃查询参数、片段以及登录、外链等页面。 */
+    static String resumableChat(String url) {
+        if (url == null || !url.startsWith("https://muse.ai/")) return null;
+        int end = url.length();
+        int query = url.indexOf('?');
+        int fragment = url.indexOf('#');
+        if (query >= 0) end = query;
+        if (fragment >= 0) end = Math.min(end, fragment);
+        String base = url.substring(0, end);
+        return base.matches("https://muse\\.ai/(thread|chat)/(?!new/?$)[A-Za-z0-9_-]{1,128}/?")
+                ? base : null;
+    }
+
     /** 是否属于 muse.ai 主站或子域页面（http / https） */
     public static boolean isMusePage(String url) {
         String host = extractHttpHost(url);

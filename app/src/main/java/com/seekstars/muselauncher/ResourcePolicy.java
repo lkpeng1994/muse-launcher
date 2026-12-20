@@ -7,7 +7,7 @@ import java.io.File;
 /**
  * 资源占用策略（纯 Java，便于 JVM 单元测试）：
  * - 按设备物理内存动态决定常驻 WebView 上限，避免多账号场景吃爆内存与 GPU 表面；
- * - 退到后台后采用延迟回收（默认 3 分钟），短时切去其他应用再返回依然多账号秒切；
+ * - 后台延迟检查内存，普通设备在内存充足时保留已打开的页面；
  * - 若系统提前报内存紧张，则立即回收非当前 WebView 与可重建缓存，当前正在使用的页面始终保留；
  * - 定期清理拍照上传残留的临时文件，防止缓存目录无上限膨胀。
  */
@@ -16,7 +16,7 @@ public final class ResourcePolicy {
     private static final long GB = 1024L * 1024L * 1024L;
     /** 连续登录态探测最小间隔（毫秒），避免短时间内 onResume + onPageFinished 重复扫 ProfileStore */
     public static final long LOGGED_PROBE_THROTTLE_MS = 2000L;
-    /** 退到后台后延迟回收非当前 WebView 的等待时长（3 分钟） */
+    /** 后台内存检查延迟（3 分钟） */
     public static final long BACKGROUND_EVICT_DELAY_MS = 3L * 60L * 1000L;
     /** 拍照上传临时文件最大保留时长（1 小时） */
     public static final long CAPTURE_CACHE_MAX_AGE_MS = 60L * 60L * 1000L;
@@ -24,16 +24,12 @@ public final class ResourcePolicy {
     private ResourcePolicy() {
     }
 
-    /**
-     * 按设备内存决定同时驻留的 WebView 实例上限（含当前前台账号）：
-     * - 低内存设备或总内存 < 6 GB：最多保留 2 个（当前 + 1 个热切换）
-     * - 6 GB 及以上设备：最多保留 3 个（当前 + 2 个热切换，较固定 4 个少占约 150–300 MB 渲染内存）
-     */
+    /** 只保留用户实际打开过的页面，按系统可见总内存分档，含当前页面。 */
     public static int recommendedWebViewCapacity(long totalMemBytes, boolean lowRamDevice) {
-        if (lowRamDevice || totalMemBytes <= 0 || totalMemBytes < 6L * GB) {
-            return 2;
-        }
-        return 3;
+        if (lowRamDevice || totalMemBytes < 4L * GB) return 2;
+        if (totalMemBytes < 5L * GB) return 4;
+        if (totalMemBytes < 7L * GB) return 6;
+        return 10;
     }
 
     /**

@@ -45,7 +45,11 @@ public class ProxyHelper {
         if (!supported()) return;
         String trimmed = proxy == null ? "" : proxy.trim();
         String target = trimmed.isEmpty() ? "" : normalize(trimmed);
-        if (target.equals(lastApplied) && accountId == lastAppliedAccountId) return;
+        if (target.equals(lastApplied)) {
+            // 多个账号共用同一网络配置时，不重复重置 WebView 的全局网络栈。
+            lastAppliedAccountId = accountId;
+            return;
+        }
         try {
             if (controller == null) controller = ProxyController.getInstance();
             if (target.isEmpty()) {

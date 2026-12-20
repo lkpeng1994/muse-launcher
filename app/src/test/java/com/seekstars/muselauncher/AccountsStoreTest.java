@@ -13,6 +13,21 @@ import java.util.Map;
 
 /** M3：AccountsStore 备份/自愈/通知逻辑（HashMap 假 KV，纯 JVM 测试） */
 public class AccountsStoreTest {
+    @Test public void resumeKeepsLiveAccountsUnlessMetadataChanged() {
+        FakeKv prefs = new FakeKv();
+        AccountsStore live = new AccountsStore(prefs);
+        Account first = live.addDefault();
+        first.logged = true;
+        assertFalse(live.reloadIfChanged());
+        org.junit.Assert.assertSame(first, live.findById(first.id));
+        assertTrue(live.findById(first.id).logged);
+        AccountsStore editor = new AccountsStore(prefs);
+        assertTrue(editor.rename(first.id, "changed"));
+        assertTrue(live.reloadIfChanged());
+        assertEquals("changed", live.findById(first.id).name);
+        assertFalse(live.reloadIfChanged());
+    }
+
 
     /** 最小 HashMap 键值实现：putAll 覆盖写，模拟 SharedPreferences */
     static class FakeKv implements KeyValueStore {

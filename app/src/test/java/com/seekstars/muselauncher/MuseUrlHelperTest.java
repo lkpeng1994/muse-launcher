@@ -11,6 +11,17 @@ import java.util.Collections;
 
 public class MuseUrlHelperTest {
 
+    @Test public void resumeOnlyRestoresMuseConversationsWithoutParameters() {
+        assertEquals("https://muse.ai/thread/test-123",
+                MuseUrlHelper.resumableChat("https://muse.ai/thread/test-123?from=list#last"));
+        assertEquals("https://muse.ai/chat/x_y", MuseUrlHelper.resumableChat("https://muse.ai/chat/x_y#x"));
+        for (String url : Arrays.asList(null, "https://muse.ai/thread/new", "https://muse.ai/login",
+                "https://muse.ai.fake/thread/x", "http://muse.ai/chat/x", "https://muse.ai/thread/x/y",
+                "https://muse.ai/thread/../login", "https://muse.ai/thread/new/")) {
+            org.junit.Assert.assertNull(MuseUrlHelper.resumableChat(url));
+        }
+    }
+
     @Test
     public void isMusePage_matchesMainAndSubdomainsOnly() {
         assertTrue(MuseUrlHelper.isMusePage("https://muse.ai/"));

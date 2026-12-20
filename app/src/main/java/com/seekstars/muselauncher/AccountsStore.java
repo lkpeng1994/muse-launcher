@@ -35,6 +35,7 @@ public class AccountsStore {
     private final List<Account> accounts = new ArrayList<>();
     private long nextId = 1;
     private long currentId = -1;
+    private String loadedList;
     private String loadNotice;
     private boolean proxyDecryptFailed = false;
 
@@ -58,12 +59,22 @@ public class AccountsStore {
         load();
     }
 
+    /** 保留未变更账号的运行时状态，避免每次回前台都重建整个侧栏。 */
+    synchronized boolean reloadIfChanged() {
+        if (loadedList.equals(prefs.getString("list", "[]"))
+                && currentId == prefs.getLong("currentId", -1)
+                && nextId == prefs.getLong("nextId", 1)) return false;
+        load();
+        return true;
+    }
+
     private void load() {
         loadNotice = null;
         proxyDecryptFailed = false;
         accounts.clear();
         boolean needsMigration = false;
-        List<Account> parsed = AccountJsonCodec.fromJsonOrNull(prefs.getString("list", "[]"));
+        loadedList = prefs.getString("list", "[]");
+        List<Account> parsed = AccountJsonCodec.fromJsonOrNull(loadedList);
         if (parsed == null) {
             String raw = prefs.getString("list", "");
             if (raw != null && !raw.isEmpty() && !"[]".equals(raw)) {
@@ -80,7 +91,10 @@ public class AccountsStore {
                 // 只写回 list 主键。此时 nextId/currentId 还没从磁盘读入，
                 // 绝不能走完整 save()（会用字段默认值 nextId=1 覆盖真实值，造成 id 冲突）
                 String json = toPersistedJson(accounts);
-                if (json != null) prefs.putString("list", json);
+                if (json != null) {
+                    prefs.putString("list", json);
+                    loadedList = json;
+                }
             }
         } else {
             needsMigration = decryptProxies(parsed);
@@ -151,7 +165,7 @@ public class AccountsStore {
         vals.put("list_prev", json);
         vals.put("nextId", nextId);
         vals.put("currentId", currentId);
-        prefs.commitAll(vals);
+        if (prefs.commitAll(vals)) loadedList = json;
     }
 
     public synchronized boolean save() {
@@ -164,7 +178,10 @@ public class AccountsStore {
             vals.put("list", json);
             vals.put("nextId", nextId);
             vals.put("currentId", currentId);
-            if (prefs.commitAll(vals)) return true;
+            if (prefs.commitAll(vals)) {
+                loadedList = json;
+                return true;
+            }
         } catch (Exception ignored) {
         }
         load(); // 不发布未保存的账号配置或快捷方式令牌
