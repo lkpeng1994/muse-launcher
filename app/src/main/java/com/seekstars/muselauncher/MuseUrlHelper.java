@@ -12,6 +12,17 @@ public final class MuseUrlHelper {
     private MuseUrlHelper() {
     }
 
+    static boolean isChatPage(String url) {
+        if (url == null || !url.startsWith("https://muse.ai/")) return false;
+        try {
+            String path = URI.create(url).getRawPath();
+            return "/".equals(path) || "/chat".equals(path) || path.startsWith("/thread/")
+                    || path.startsWith("/chat/") || path.startsWith("/space/");
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
     /** 仅恢复主站的对话路径。丢弃查询参数、片段以及登录、外链等页面。 */
     static String resumableChat(String url) {
         if (url == null || !url.startsWith("https://muse.ai/")) return null;

@@ -163,6 +163,7 @@ public class MainActivity extends AppCompatActivity {
     private ImageButton btnCollapse;
     private LinearLayout railAvatars;
     private WeeklyQuotaRing selectedRing;
+    private ChatQuotaBadge chatQuotaBadge;
     private WeeklyQuotaCache drawerQuotaCache;
     private final List<DrawerAccountQuota> drawerQuotaRows = new ArrayList<>();
     private final Runnable drawerQuotaTick = this::refreshDrawerQuotas;
@@ -466,6 +467,7 @@ public class MainActivity extends AppCompatActivity {
         shieldIcon = findViewById(R.id.shieldIcon);
         drawerFootnote = findViewById(R.id.drawerFootnote);
         webContainer = findViewById(R.id.webContainer);
+        chatQuotaBadge = findViewById(R.id.chatQuotaBadge);
         errorOverlay = findViewById(R.id.errorOverlay);
         errorTile = findViewById(R.id.errorTile);
         errorTitle = findViewById(R.id.errorTitle);
@@ -1305,6 +1307,7 @@ public class MainActivity extends AppCompatActivity {
         if (drawerContent != null) drawerContent.setBackgroundColor(drawerBg);
         if (mainContentArea != null) mainContentArea.setBackgroundColor(chatBg);
         if (webContainer != null) webContainer.setBackgroundColor(chatBg);
+        if (chatQuotaBadge != null) chatQuotaBadge.applyColors(tc);
         if (emptyState != null) emptyState.setBackgroundColor(chatBg);
         if (errorOverlay != null) errorOverlay.setBackgroundColor(chatBg);
         if (splash != null) splash.setBackgroundColor(splashBg);
@@ -1540,9 +1543,10 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void updateBackToMuseButton() {
-        if (btnBackToMuse == null) return;
+    private void updatePageControls() {
         String url = currentWebView != null ? currentWebView.getUrl() : null;
+        if (chatQuotaBadge != null) chatQuotaBadge.setPage(url);
+        if (btnBackToMuse == null) return;
         boolean show = currentWebView != null
                 && !store.all().isEmpty()
                 && MuseUrlHelper.isExternalPage(url);
@@ -1663,7 +1667,7 @@ public class MainActivity extends AppCompatActivity {
                     view.evaluateJavascript(MergedPoolBridgeHelper.buildEarlyNetworkSpyScript(), null);
                 }
                 if (a.id == store.getCurrentId()) {
-                    updateBackToMuseButton();
+                    updatePageControls();
                 }
             }
 
@@ -1673,7 +1677,7 @@ public class MainActivity extends AppCompatActivity {
                 rememberChat(a.id, url);
                 onWebViewPoolUrlChanged(a.id, url);
                 if (a.id == store.getCurrentId()) {
-                    updateBackToMuseButton();
+                    updatePageControls();
                 }
             }
 
@@ -1704,7 +1708,7 @@ public class MainActivity extends AppCompatActivity {
                 } else {
                     hideErrorOverlay();
                 }
-                updateBackToMuseButton();
+                updatePageControls();
                 long elapsed = SystemClock.uptimeMillis() - splashShownAt;
                 webContainer.postDelayed(hideSplashRunnable,
                         Math.max(0, MIN_SPLASH_MS - elapsed));
@@ -1724,7 +1728,7 @@ public class MainActivity extends AppCompatActivity {
                 if (a.id == store.getCurrentId()) {
                     showErrorOverlay(error.getDescription() != null
                             ? error.getDescription().toString() : null);
-                    updateBackToMuseButton();
+                    updatePageControls();
                 }
             }
 
@@ -1753,7 +1757,7 @@ public class MainActivity extends AppCompatActivity {
                     currentWebView = null;
                     if (inBackground) pendingRendererRecovery = crashedId;
                     else switchTo(crashedId, false);
-                    updateBackToMuseButton();
+                    updatePageControls();
                 }
                 if (crashedId != null) {
                     Log.i("MuseWebview", "renderer gone, id=" + crashedId + " current=" + wasCurrent);
@@ -3972,7 +3976,7 @@ public class MainActivity extends AppCompatActivity {
         }
         hideErrorOverlay();
         resetPageLoadProgress();
-        updateBackToMuseButton();
+        updatePageControls();
 
         if (animate && !Boolean.TRUE.equals(webLoaded.get((int) id))) showSplashFor(a);
         else hideSplash();
@@ -4044,7 +4048,7 @@ public class MainActivity extends AppCompatActivity {
         toast(getString(R.string.toast_deleted));
         long cur = store.getCurrentId();
         if (cur >= 0) switchTo(cur, true);
-        else updateBackToMuseButton();
+        else updatePageControls();
     }
 
     private void refreshLogged(boolean force) {
@@ -4132,11 +4136,13 @@ public class MainActivity extends AppCompatActivity {
             railAvatars.addView(makeRailAvatar(tc, a));
             accountList.addView(makeDrawerRow(tc, a));
         }
+        // A pool member or filtered-out account has no standalone rail avatar.
+        if (selectedRing == null) refreshRailQuota();
         refreshDrawerQuotas();
         accCount.setText(getString(R.string.accounts_count_fmt, store.all().size()));
         emptyState.setVisibility(store.all().isEmpty() ? View.VISIBLE : View.GONE);
         drawerEmpty.setVisibility(!q.isEmpty() && shown == 0 ? View.VISIBLE : View.GONE);
-        updateBackToMuseButton();
+        updatePageControls();
     }
 
     private void refreshTaskBoardVisibility() {
@@ -4516,15 +4522,23 @@ public class MainActivity extends AppCompatActivity {
 
     private void refreshRailQuota() {
         mainHandler.removeCallbacks(railQuotaExpiry);
-        if (selectedRing == null || store == null) return;
+        if (store == null || (selectedRing == null && chatQuotaBadge == null)) return;
         Account a = store.findById(store.getCurrentId());
-        if (a == null) return;
+        if (a == null) {
+            if (chatQuotaBadge != null) chatQuotaBadge.setRemaining(WeeklyQuotaRing.UNKNOWN);
+            return;
+        }
         long now = System.currentTimeMillis();
-        WeeklyQuotaCache.Snapshot value = drawerQuotaCache.read(a, null, now);
-        selectedRing.setRemaining(value.remaining);
-        selectedRingRow.setContentDescription(value.remaining == WeeklyQuotaRing.UNKNOWN
-                ? getString(R.string.rail_quota_unknown, a.name)
-                : getString(R.string.rail_quota_remaining, a.name, value.remaining));
+        MergedPoolStore.MergedAccountPool pool = getCurrentMergedPool();
+        MergedPoolStore.PoolMemberStats member = pool == null ? null : pool.memberStats.get(String.valueOf(a.id));
+        WeeklyQuotaCache.Snapshot value = drawerQuotaCache.read(a, member, now);
+        if (chatQuotaBadge != null) chatQuotaBadge.setRemaining(value.remaining);
+        if (selectedRing != null) {
+            selectedRing.setRemaining(value.remaining);
+            selectedRingRow.setContentDescription(value.remaining == WeeklyQuotaRing.UNKNOWN
+                    ? getString(R.string.rail_quota_unknown, a.name)
+                    : getString(R.string.rail_quota_remaining, a.name, value.remaining));
+        }
         if (quotaUiResumed && value.expiresAt > now) {
             mainHandler.postDelayed(railQuotaExpiry, value.expiresAt - now);
         }

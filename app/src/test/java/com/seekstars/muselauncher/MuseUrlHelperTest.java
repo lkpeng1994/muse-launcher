@@ -11,6 +11,17 @@ import java.util.Collections;
 
 public class MuseUrlHelperTest {
 
+    @Test public void chatBadgeStaysOnMuseConversationsOnly() {
+        for (String url : Arrays.asList("https://muse.ai/", "https://muse.ai/?entry=home",
+                "https://muse.ai/thread/new", "https://muse.ai/chat/123#latest", "https://muse.ai/space/123")) {
+            assertTrue(MuseUrlHelper.isChatPage(url));
+        }
+        for (String url : Arrays.asList(null, "about:blank", "https://muse.ai/login",
+                "https://muse.ai/settings", "https://muse.ai.fake/chat/123", "https://example.com/")) {
+            assertFalse(MuseUrlHelper.isChatPage(url));
+        }
+    }
+
     @Test public void resumeOnlyRestoresMuseConversationsWithoutParameters() {
         assertEquals("https://muse.ai/thread/test-123",
                 MuseUrlHelper.resumableChat("https://muse.ai/thread/test-123?from=list#last"));

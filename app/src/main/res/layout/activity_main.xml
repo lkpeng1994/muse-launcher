@@ -338,6 +338,27 @@
                     android:layout_height="match_parent"
                     android:background="@color/chat_bg" />
 
+                <!-- 只显示当前账号的周额度，不拦截网页触摸。 -->
+                <com.seekstars.muselauncher.ChatQuotaBadge
+                    android:id="@+id/chatQuotaBadge"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_gravity="top|start"
+                    android:layout_marginStart="56dp"
+                    android:layout_marginTop="12dp"
+                    android:clickable="false"
+                    android:focusable="false"
+                    android:gravity="center"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:paddingHorizontal="5dp"
+                    android:textStyle="bold"
+                    android:visibility="gone"
+                    app:autoSizeMaxTextSize="16dp"
+                    app:autoSizeMinTextSize="10dp"
+                    app:autoSizeStepGranularity="1dp"
+                    app:autoSizeTextType="uniform" />
+
                 <!-- 空状态 -->
                 <LinearLayout
                     android:id="@+id/emptyState"

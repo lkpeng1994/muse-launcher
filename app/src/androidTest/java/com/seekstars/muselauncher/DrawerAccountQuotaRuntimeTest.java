@@ -15,6 +15,31 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class DrawerAccountQuotaRuntimeTest {
+    @Test public void chatBadgeShowsOnlyDigitsAndHidesInvalidQuota() throws Exception {
+        AndroidTestSupport.onMain(() -> {
+            Context themed = new android.view.ContextThemeWrapper(AndroidTestSupport.targetContext(),
+                    R.style.Theme_MuseLauncher);
+            View root = android.view.LayoutInflater.from(themed).inflate(R.layout.activity_main, null);
+            ChatQuotaBadge badge = root.findViewById(R.id.chatQuotaBadge);
+            badge.setPage("https://muse.ai/thread/123");
+            assertEquals(View.GONE, badge.getVisibility());
+            for (int remaining : new int[]{68, 0, 100}) {
+                badge.setRemaining(remaining);
+                assertEquals(View.VISIBLE, badge.getVisibility());
+                assertEquals(Integer.toString(remaining), badge.getText().toString());
+            }
+            assertFalse(badge.isClickable());
+            badge.setPage("https://example.org/");
+            assertEquals(View.GONE, badge.getVisibility());
+            badge.setPage("https://muse.ai/");
+            assertEquals(View.VISIBLE, badge.getVisibility());
+            badge.setRemaining(-1);
+            assertEquals(View.GONE, badge.getVisibility());
+            assertEquals("", badge.getText().toString());
+            return null;
+        });
+    }
+
     @Test public void countdownUsesTheLargestTwoUnitsAndHidesAtReset() {
         Context base = AndroidTestSupport.targetContext();
         Configuration config = new Configuration(base.getResources().getConfiguration());

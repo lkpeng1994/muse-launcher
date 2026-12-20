@@ -443,6 +443,7 @@
     <string name="pool_bar_empty_short_fmt">%1$s · 0%%</string>
     <string name="rail_quota_remaining">%1$s, weekly quota remaining: %2$d%%</string>
     <string name="rail_quota_unknown">%1$s, weekly quota unknown</string>
+    <string name="chat_weekly_remaining">Current account, weekly quota remaining: %1$d%%</string>
     <string name="quota_reset_days_hours">Resets in %1$dd %2$dh</string>
     <string name="quota_reset_days">Resets in %1$dd</string>
     <string name="quota_reset_hours_minutes">Resets in %1$dh %2$dm</string>

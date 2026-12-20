@@ -443,6 +443,7 @@
     <string name="pool_bar_empty_short_fmt">%1$s · 周额0%%</string>
     <string name="rail_quota_remaining">%1$s，剩余周额度 %2$d%%</string>
     <string name="rail_quota_unknown">%1$s，周额度未知</string>
+    <string name="chat_weekly_remaining">当前账号剩余周额度 %1$d%%</string>
     <string name="quota_reset_days_hours">%1$d天%2$d小时后重置</string>
     <string name="quota_reset_days">%1$d天后重置</string>
     <string name="quota_reset_hours_minutes">%1$d小时%2$d分钟后重置</string>
