@@ -373,7 +373,7 @@
     <string name="pool_dialog_edit_title">编辑合并组成员</string>
     <string name="pool_name_hint">合并组名称</string>
     <string name="pool_name_default">联合工作组</string>
-    <string name="pool_pick_members_hint">勾选至少 2 个账号合并为 1 个侧栏统一入口；长按该合并入口即可在下方展开全部被合并的子账号。</string>
+    <string name="pool_pick_members_hint">勾选至少 2 个账号组成工作组。左侧默认展开所有成员，点击账号菜单中的分组箭头可收起或展开。</string>
     <string name="pool_edit_remove_warn_fmt">⚠️ 即将移出 %1$d 个账号（涉及 %2$d 条关联历史记录）。\n移出成员可能导致额度分配波动或部分旧对话回到独立账号中，确定继续吗？</string>
     <string name="pool_dissolve_title">解散合并组</string>
     <string name="pool_dissolve_confirm_fmt">确定解散「%s」吗？\n被合并的子账号将恢复独立显示（不会删除任何账号或聊天数据）。</string>
@@ -387,7 +387,7 @@
     <string name="pool_btn_edit_members">编辑成员</string>
     <string name="pool_btn_dissolve">解散合并</string>
     <string name="toast_pool_need_two">请至少勾选 2 个未加入其他组的账号才能合并</string>
-    <string name="toast_pool_created_fmt">已合并为「%s」（长按入口可在下方展开子号）</string>
+    <string name="toast_pool_created_fmt">已合并为「%s」</string>
     <string name="toast_pool_updated_fmt">已更新合并组「%s」成员</string>
     <string name="toast_pool_dissolved_fmt">已解散合并组「%s」，子账号已恢复独立显示</string>
     <string name="toast_pool_new_chat_fmt">已自动分配至最空闲子号：%s</string>

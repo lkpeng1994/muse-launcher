@@ -293,7 +293,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView workflowEmptyText;
     private LinearLayout workflowNodeList;
     private MergedPoolStore mergedPools;
-    private final Set<String> expandedPoolIds = new HashSet<>();
+    private final Set<String> collapsedPoolIds = new HashSet<>();
     private String editPoolId;
     private EditText renamePoolInput;
     private final Map<String, PoolHandoffWaiter> pendingPoolHandoffs = new ConcurrentHashMap<>();
@@ -4214,7 +4214,7 @@ public class MainActivity extends AppCompatActivity {
             if (pooledIds.contains(a.id)) continue;
             if (!matches(a, q)) continue;
             shown++;
-            railAvatars.addView(makeRailAvatar(tc, a));
+            railAvatars.addView(makeRailAvatar(tc, a, null));
             accountList.addView(makeDrawerRow(tc, a));
         }
         refreshRailQuota();
@@ -4626,7 +4626,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private View makeRailAvatar(Context tc, Account a) {
+    private View makeRailAvatar(Context tc, Account a, MergedPoolStore.MergedAccountPool pool) {
         boolean active = a.id == store.getCurrentId();
 
         FrameLayout row = new FrameLayout(this);
@@ -4666,12 +4666,12 @@ public class MainActivity extends AppCompatActivity {
         dlp.rightMargin = dp(2);
         dlp.bottomMargin = dp(2);
         wrap.addView(dot, dlp);
-        railQuotaRows.add(new RailAccountQuota(tc, row, a, null));
+        railQuotaRows.add(new RailAccountQuota(tc, row, a, pool));
 
         row.setOnClickListener(v -> {
             // 网页内登录可能没有整页跳转。再点当前头像时允许手动重新识别。
             if (active && !a.logged) refreshLogged(true);
-            switchTo(a.id, true);
+            switchTo(a.id, true, pool == null ? null : pool.id);
         });
         return row;
     }
@@ -7299,7 +7299,7 @@ public class MainActivity extends AppCompatActivity {
         View.OnClickListener openPoolDrawer = v -> {
             MergedPoolStore.MergedAccountPool p = getCurrentMergedPool();
             if (p == null) return;
-            expandedPoolIds.add(p.id);
+            collapsedPoolIds.remove(p.id);
             showingTaskTab = false;
             showingSharedTab = false;
             refreshTaskBoardVisibility();
@@ -7461,8 +7461,14 @@ public class MainActivity extends AppCompatActivity {
             if (!matchesPool) continue;
 
             shownRef[0]++;
-            railAvatars.addView(makeRailPoolTile(tc, pool, members));
-            accountList.addView(makeDrawerPoolCard(tc, pool, members, !q.isEmpty()));
+            boolean expanded = !q.isEmpty() || !collapsedPoolIds.contains(pool.id);
+            railAvatars.addView(makeRailPoolTile(tc, pool, members, expanded));
+            if (expanded) {
+                for (Account member : members) {
+                    railAvatars.addView(makeRailAvatar(tc, member, pool));
+                }
+            }
+            accountList.addView(makeDrawerPoolCard(tc, pool, members, expanded));
         }
         return pooledIds;
     }
@@ -7503,7 +7509,7 @@ public class MainActivity extends AppCompatActivity {
         toast(getString(R.string.toast_renamed, updated != null ? updated.name : raw));
     }
 
-    private View makeRailPoolTile(Context tc, MergedPoolStore.MergedAccountPool pool, List<Account> members) {
+    private View makeRailPoolTile(Context tc, MergedPoolStore.MergedAccountPool pool, List<Account> members, boolean expanded) {
         long curId = store.getCurrentId();
         boolean isActive = false;
         Account activeMember = members.get(0);
@@ -7528,7 +7534,7 @@ public class MainActivity extends AppCompatActivity {
         tile.setLayoutParams(tlp);
         wrap.addView(tile);
 
-        if (isActive) {
+        if (isActive && !expanded) {
             View bar = new View(tc);
             bar.setBackground(makePillDrawable(ContextCompat.getColor(tc, R.color.blue), 2));
             FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(dp(3), dp(22), Gravity.START | Gravity.CENTER_VERTICAL);
@@ -7552,7 +7558,7 @@ public class MainActivity extends AppCompatActivity {
 
         wrap.setOnClickListener(v -> activateMergedPool(pool.id));
         wrap.setOnLongClickListener(v -> {
-            expandedPoolIds.add(pool.id);
+            collapsedPoolIds.remove(pool.id);
             showingTaskTab = false;
             showingSharedTab = false;
             refreshTaskBoardVisibility();
@@ -7563,7 +7569,7 @@ public class MainActivity extends AppCompatActivity {
         return wrap;
     }
 
-    private View makeDrawerPoolCard(Context tc, MergedPoolStore.MergedAccountPool pool, List<Account> members, boolean forceExpanded) {
+    private View makeDrawerPoolCard(Context tc, MergedPoolStore.MergedAccountPool pool, List<Account> members, boolean expanded) {
         long now = System.currentTimeMillis();
         long curId = store.getCurrentId();
         boolean isActive = false;
@@ -7579,7 +7585,6 @@ public class MainActivity extends AppCompatActivity {
         int healthy = mergedPools.countHealthyMembers(pool, now);
         int cooled = members.size() - healthy;
         int unavailThreads = countPoolUnavailableThreads(pool);
-        boolean expanded = forceExpanded || expandedPoolIds.contains(pool.id);
 
         int textPrimary = ContextCompat.getColor(tc, R.color.text_primary);
         int textMuted = ContextCompat.getColor(tc, R.color.text_muted);
@@ -7870,7 +7875,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void togglePoolExpanded(String poolId) {
-        if (!expandedPoolIds.add(poolId)) expandedPoolIds.remove(poolId);
+        if (!collapsedPoolIds.add(poolId)) collapsedPoolIds.remove(poolId);
         renderAccounts();
     }
 
@@ -9080,7 +9085,7 @@ public class MainActivity extends AppCompatActivity {
                     AvatarStore.clearPool(this, pool.id);
                     ShortcutsHelper.disablePool(this, pool.id);
                     mergedPools.deletePool(pool.id);
-                    expandedPoolIds.remove(pool.id);
+                    collapsedPoolIds.remove(pool.id);
                     renderAccounts();
                     refreshMergedPoolBar();
                     toast(getString(R.string.toast_pool_dissolved_fmt, pool.name));

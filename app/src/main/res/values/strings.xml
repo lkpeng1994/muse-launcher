@@ -373,7 +373,7 @@
     <string name="pool_dialog_edit_title">Edit Merged Pool</string>
     <string name="pool_name_hint">Merged pool name</string>
     <string name="pool_name_default">Unified Pool</string>
-    <string name="pool_pick_members_hint">Check at least 2 accounts to merge into 1 unified sidebar entry. Long-press the merged entry anytime to expand member accounts underneath.</string>
+    <string name="pool_pick_members_hint">Select at least 2 accounts to form a group. Members appear in the sidebar by default. Tap the group arrow in the account menu to collapse or expand them.</string>
     <string name="pool_edit_remove_warn_fmt">⚠️ Removing %1$d account(s) (%2$d linked thread(s)) may affect quota rotation and move old threads back to standalone accounts. Continue?</string>
     <string name="pool_dissolve_title">Dissolve Merged Pool</string>
     <string name="pool_dissolve_confirm_fmt">Dissolve \"%s\"?\nAll member accounts will return to the sidebar (no account data or chats are deleted).</string>
@@ -387,7 +387,7 @@
     <string name="pool_btn_edit_members">Edit Members</string>
     <string name="pool_btn_dissolve">Dissolve</string>
     <string name="toast_pool_need_two">Select at least 2 unpooled accounts to merge</string>
-    <string name="toast_pool_created_fmt">Merged into \"%s\" (long-press to expand members)</string>
+    <string name="toast_pool_created_fmt">Merged into \"%s\"</string>
     <string name="toast_pool_updated_fmt">Updated merged pool \"%s\"</string>
     <string name="toast_pool_dissolved_fmt">Dissolved \"%s\"; accounts restored</string>
     <string name="toast_pool_new_chat_fmt">Auto-routed new chat to: %s</string>

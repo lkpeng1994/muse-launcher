@@ -169,6 +169,38 @@ public class ShortcutLifecycleTest {
     }
 
     @Test
+    public void groupsStartExpandedAndRailSelectionUpdatesTheActiveMember() throws Exception {
+        java.io.File root = new java.io.File(context.getFilesDir(), "merged_pools");
+        String poolId = new MergedPoolStore(root).createPool("侧栏回归组",
+                java.util.Arrays.asList(first.id, second.id)).id;
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(normalIntent())) {
+            scenario.onActivity(a -> {
+                ViewGroup rail = a.findViewById(R.id.railAvatars);
+                View drawer = a.findViewById(R.id.accountList);
+                assertTrue(hasText(drawer, second.name));
+                int i = 0;
+                while (i < rail.getChildCount() && !hasText(rail.getChildAt(i), second.avatar)) i++;
+                assertTrue("Group members should follow the group tile", i >= 2 && i < rail.getChildCount());
+                assertTrue(hasText(rail.getChildAt(i - 2), "×2"));
+                assertTrue(hasText(rail.getChildAt(i - 1), first.avatar));
+                rail.getChildAt(i).performClick();
+                assertEquals(second.id, new AccountsStore(context).getCurrentId());
+                invoke(a, "togglePoolExpanded", new Class<?>[]{String.class}, poolId);
+                assertFalse(hasText(rail, first.avatar));
+                assertFalse(hasText(drawer, first.name));
+            });
+            assertEquals(second.id, new MergedPoolStore(root).getPool(poolId).activeAccountId);
+            scenario.recreate();
+            scenario.onActivity(a -> {
+                assertTrue(hasText(a.findViewById(R.id.railAvatars), first.avatar));
+                assertTrue(hasText(a.findViewById(R.id.accountList), first.name));
+            });
+        } finally {
+            new MergedPoolStore(root).deletePool(poolId);
+        }
+    }
+
+    @Test
     public void railShowsEachCachedBalanceAndOnlyCurrentBalanceInChat() throws Exception {
         java.lang.reflect.Field accounts = MainActivity.class.getDeclaredField("store");
         accounts.setAccessible(true);
