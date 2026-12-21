@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.widget.FrameLayout;
 import androidx.core.content.ContextCompat;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import org.junit.Test;
@@ -12,6 +13,31 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class WeeklyQuotaRingRuntimeTest {
+    @Test public void poolRailUsesActiveMemberAndDropsExpiredNumber() throws Exception {
+        AndroidTestSupport.onMain(() -> {
+            Context c = AndroidTestSupport.targetContext();
+            WeeklyQuotaCache cache = new WeeklyQuotaCache(new SharedPreferencesStore(c, "rail_pool_test"));
+            Account account = new Account(42, "M2");
+            account.logged = true;
+            MergedPoolStore.MergedAccountPool pool = new MergedPoolStore.MergedAccountPool();
+            pool.name = "Pool";
+            pool.activeAccountId = account.id;
+            MergedPoolStore.PoolMemberStats stats = new MergedPoolStore.PoolMemberStats();
+            stats.quotaCheckedAtMs = 1_800_000_000_000L;
+            stats.weeklyPercentUsed = 15;
+            stats.weeklyResetAtMs = stats.quotaCheckedAtMs + 60_000;
+            pool.memberStats.put("42", stats);
+            FrameLayout row = new FrameLayout(c);
+            RailAccountQuota quota = new RailAccountQuota(c, row, account, pool);
+            assertEquals(stats.weeklyResetAtMs, quota.refresh(cache, stats.quotaCheckedAtMs).expiresAt);
+            assertTrue(ShortcutLifecycleTest.hasText(row, "85"));
+            quota.refresh(cache, stats.weeklyResetAtMs);
+            assertFalse(ShortcutLifecycleTest.hasText(row, "85"));
+            assertEquals(c.getString(R.string.rail_quota_unknown, "Pool · M2"), row.getContentDescription());
+            return null;
+        });
+    }
+
     @Test public void fullHalfAndQuarterUseProportionalBluePerimeters() throws Exception {
         AndroidTestSupport.onMain(() -> {
             Context context = AndroidTestSupport.targetContext();

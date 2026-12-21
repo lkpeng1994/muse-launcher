@@ -162,13 +162,12 @@ public class MainActivity extends AppCompatActivity {
     private ImageButton btnDrawerThemeToggle;
     private ImageButton btnCollapse;
     private LinearLayout railAvatars;
-    private WeeklyQuotaRing selectedRing;
+    private final List<RailAccountQuota> railQuotaRows = new ArrayList<>();
     private ChatQuotaBadge chatQuotaBadge;
     private WeeklyQuotaCache drawerQuotaCache;
     private final List<DrawerAccountQuota> drawerQuotaRows = new ArrayList<>();
     private final Runnable drawerQuotaTick = this::refreshDrawerQuotas;
-    private View selectedRingRow;
-    private boolean quotaUiResumed;
+    private boolean uiResumed;
     private final Runnable railQuotaExpiry = this::refreshRailQuota;
     private String railProbeToken;
     private final Runnable railQuotaProbe = this::probeSelectedRailQuota;
@@ -2264,7 +2263,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        quotaUiResumed = true;
+        uiResumed = true;
         if (store == null || drawerLayout == null) return;
         inBackground = false;
         cancelDelayedEviction();
@@ -2292,7 +2291,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
-        quotaUiResumed = false;
+        uiResumed = false;
         mainHandler.removeCallbacks(drawerQuotaTick);
         mainHandler.removeCallbacks(railQuotaExpiry);
         cancelRailQuotaProbe();
@@ -4072,6 +4071,7 @@ public class MainActivity extends AppCompatActivity {
         if (probeQueue == null || probeIndex >= probeQueue.size()) {
             if (probeChanged) {
                 if (editId == -1 && confirmDelId == -1 && editPoolId == null) renderAccounts();
+                else refreshRailQuota();
                 syncCurrentWebViewPoolHistory();
             }
             probeQueue = null;
@@ -4120,8 +4120,7 @@ public class MainActivity extends AppCompatActivity {
         if (railAvatars == null || accountList == null) return;
         Context tc = themedContext();
         mainHandler.removeCallbacks(railQuotaExpiry);
-        selectedRing = null;
-        selectedRingRow = null;
+        railQuotaRows.clear();
         drawerQuotaRows.clear();
         railAvatars.removeAllViews();
         accountList.removeAllViews();
@@ -4136,8 +4135,7 @@ public class MainActivity extends AppCompatActivity {
             railAvatars.addView(makeRailAvatar(tc, a));
             accountList.addView(makeDrawerRow(tc, a));
         }
-        // A pool member or filtered-out account has no standalone rail avatar.
-        if (selectedRing == null) refreshRailQuota();
+        refreshRailQuota();
         refreshDrawerQuotas();
         accCount.setText(getString(R.string.accounts_count_fmt, store.all().size()));
         emptyState.setVisibility(store.all().isEmpty() ? View.VISIBLE : View.GONE);
@@ -4475,7 +4473,7 @@ public class MainActivity extends AppCompatActivity {
     // from the selected profile, never start pool routing or poll background accounts.
     private void scheduleRailQuotaProbe() {
         mainHandler.removeCallbacks(railQuotaProbe);
-        if (quotaUiResumed) mainHandler.postDelayed(railQuotaProbe, 500L);
+        if (uiResumed) mainHandler.postDelayed(railQuotaProbe, 500L);
     }
 
     private void cancelRailQuotaProbe() {
@@ -4485,7 +4483,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private boolean canProbeRailQuota(Account a) {
-        return quotaUiResumed && a != null && a.logged && currentWebView != null
+        return uiResumed && a != null && a.logged && currentWebView != null
                 && currentWebView == webViews.get(a.id)
                 && MuseUrlHelper.isMusePage(currentWebView.getUrl())
                 && (mergedPools == null || mergedPools.findPoolForAccount(a.id) == null);
@@ -4522,25 +4520,27 @@ public class MainActivity extends AppCompatActivity {
 
     private void refreshRailQuota() {
         mainHandler.removeCallbacks(railQuotaExpiry);
-        if (store == null || (selectedRing == null && chatQuotaBadge == null)) return;
-        Account a = store.findById(store.getCurrentId());
-        if (a == null) {
-            if (chatQuotaBadge != null) chatQuotaBadge.setRemaining(WeeklyQuotaRing.UNKNOWN);
-            return;
-        }
+        if (store == null) return;
         long now = System.currentTimeMillis();
-        MergedPoolStore.MergedAccountPool pool = getCurrentMergedPool();
-        MergedPoolStore.PoolMemberStats member = pool == null ? null : pool.memberStats.get(String.valueOf(a.id));
-        WeeklyQuotaCache.Snapshot value = drawerQuotaCache.read(a, member, now);
-        if (chatQuotaBadge != null) chatQuotaBadge.setRemaining(value.remaining);
-        if (selectedRing != null) {
-            selectedRing.setRemaining(value.remaining);
-            selectedRingRow.setContentDescription(value.remaining == WeeklyQuotaRing.UNKNOWN
-                    ? getString(R.string.rail_quota_unknown, a.name)
-                    : getString(R.string.rail_quota_remaining, a.name, value.remaining));
+        long nextExpiry = Long.MAX_VALUE;
+        long currentId = store.getCurrentId();
+        WeeklyQuotaCache.Snapshot current = null;
+        for (RailAccountQuota row : railQuotaRows) {
+            WeeklyQuotaCache.Snapshot value = row.refresh(drawerQuotaCache, now);
+            if (row.account.id == currentId) current = value;
+            if (value.expiresAt > now) nextExpiry = Math.min(nextExpiry, value.expiresAt);
         }
-        if (quotaUiResumed && value.expiresAt > now) {
-            mainHandler.postDelayed(railQuotaExpiry, value.expiresAt - now);
+        // Search can hide the current account while its chat badge is still visible.
+        if (current == null) {
+            Account a = store.findById(currentId);
+            MergedPoolStore.MergedAccountPool pool = getCurrentMergedPool();
+            current = a == null ? WeeklyQuotaCache.Snapshot.UNKNOWN : drawerQuotaCache.read(a,
+                    pool == null ? null : pool.memberStats.get(String.valueOf(currentId)), now);
+            if (current.expiresAt > now) nextExpiry = Math.min(nextExpiry, current.expiresAt);
+        }
+        if (chatQuotaBadge != null) chatQuotaBadge.setRemaining(current.remaining);
+        if (uiResumed && nextExpiry != Long.MAX_VALUE) {
+            mainHandler.postDelayed(railQuotaExpiry, nextExpiry - now);
         }
     }
 
@@ -4567,16 +4567,7 @@ public class MainActivity extends AppCompatActivity {
 
         // 外框 44dp + 内头像 36dp，留出完整 2dp 蓝环 + 2dp 呼吸间距，不再被头像本体遮挡
         FrameLayout wrap = new FrameLayout(this);
-        if (active && a.logged) {
-            selectedRing = new WeeklyQuotaRing(tc);
-            selectedRingRow = row;
-            wrap.addView(selectedRing, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            refreshRailQuota();
-        } else {
-            wrap.setBackground(ContextCompat.getDrawable(tc,
-                    active ? R.drawable.bg_rail_active : R.drawable.bg_rail_btn));
-        }
+        wrap.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_rail_btn));
         row.addView(wrap, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
 
         View tile = makeTile(tc, a, dp(36), 19f);
@@ -4593,6 +4584,7 @@ public class MainActivity extends AppCompatActivity {
         dlp.rightMargin = dp(2);
         dlp.bottomMargin = dp(2);
         wrap.addView(dot, dlp);
+        railQuotaRows.add(new RailAccountQuota(tc, row, a, null));
 
         row.setOnClickListener(v -> {
             // 网页内登录可能没有整页跳转。再点当前头像时允许手动重新识别。
@@ -4612,7 +4604,7 @@ public class MainActivity extends AppCompatActivity {
         for (DrawerAccountQuota row : drawerQuotaRows) {
             delay = Math.min(delay, row.refresh(drawerQuotaCache, now));
         }
-        if (delay != Long.MAX_VALUE && quotaUiResumed && drawerLayout.isDrawerOpen(drawerContent)) {
+        if (delay != Long.MAX_VALUE && uiResumed && drawerLayout.isDrawerOpen(drawerContent)) {
             mainHandler.postDelayed(drawerQuotaTick, delay);
         }
     }
@@ -7397,7 +7389,8 @@ public class MainActivity extends AppCompatActivity {
         }
 
         FrameLayout wrap = new FrameLayout(tc);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(48), dp(46));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
         lp.topMargin = dp(2);
         lp.bottomMargin = dp(2);
         wrap.setLayoutParams(lp);
@@ -7426,6 +7419,8 @@ public class MainActivity extends AppCompatActivity {
         badgeLp.bottomMargin = dp(2);
         badgeLp.rightMargin = dp(2);
         wrap.addView(badge, badgeLp);
+
+        railQuotaRows.add(new RailAccountQuota(tc, wrap, activeMember, pool));
 
         wrap.setOnClickListener(v -> activateMergedPool(pool.id));
         wrap.setOnLongClickListener(v -> {

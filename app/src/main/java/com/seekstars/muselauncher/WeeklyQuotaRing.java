@@ -9,7 +9,7 @@ import android.graphics.PathMeasure;
 import android.graphics.RectF;
 import android.view.View;
 
-/** Selected-avatar backing: the blue portion measures remaining (not used) quota. */
+/** Blue progress around an avatar measures the remaining weekly quota. */
 final class WeeklyQuotaRing extends View {
     static final int UNKNOWN = -1;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);

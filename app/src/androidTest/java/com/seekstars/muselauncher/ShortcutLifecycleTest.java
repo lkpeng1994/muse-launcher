@@ -164,6 +164,67 @@ public class ShortcutLifecycleTest {
     }
 
     @Test
+    public void railShowsEachCachedBalanceAndOnlyCurrentBalanceInChat() throws Exception {
+        java.lang.reflect.Field accounts = MainActivity.class.getDeclaredField("store");
+        accounts.setAccessible(true);
+        WeeklyQuotaCache cache = new WeeklyQuotaCache(new SharedPreferencesStore(context, "drawer_weekly_quota"));
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(normalIntent())) {
+            scenario.onActivity(a -> {
+                AccountsStore store;
+                try {
+                    store = (AccountsStore) accounts.get(a);
+                } catch (IllegalAccessException e) {
+                    throw new AssertionError(e);
+                }
+                Account one = store.findById(first.id);
+                Account two = store.findById(second.id);
+                one.logged = two.logged = true;
+                long now = System.currentTimeMillis();
+                cache.record(one.id, 79, now + 60_000, now);
+                cache.record(two.id, 0, now + 90_000, now);
+                ViewGroup rail = a.findViewById(R.id.railAvatars);
+                ViewGroup pages = a.findViewById(R.id.webContainer);
+                int opened = pages.getChildCount();
+                ChatQuotaBadge chat = a.findViewById(R.id.chatQuotaBadge);
+                invoke(a, "renderAccounts", new Class<?>[0]);
+                assertEquals(opened, pages.getChildCount());
+                assertRailQuota(rail, one, 79);
+                assertRailQuota(rail, two, 0);
+                assertEquals("79", chat.getText().toString());
+
+                invoke(a, "switchTo", new Class<?>[]{long.class, boolean.class}, two.id, false);
+                assertRailQuota(rail, one, 79);
+                assertRailQuota(rail, two, 0);
+                assertEquals("0", chat.getText().toString());
+                cache.record(one.id, 100, now + 60_000, now);
+                invoke(a, "refreshRailQuota", new Class<?>[0]);
+                assertRailQuota(rail, one, 100);
+                assertEquals("0", chat.getText().toString());
+
+                one.logged = false;
+                invoke(a, "refreshRailQuota", new Class<?>[0]);
+                assertFalse(hasText(rail, "100"));
+                assertRailQuota(rail, two, 0);
+            });
+        } finally {
+            cache.forget(first.id);
+            cache.forget(second.id);
+        }
+    }
+
+    private void assertRailQuota(ViewGroup rail, Account account, int remaining) {
+        String description = context.getString(R.string.rail_quota_remaining, account.name, remaining);
+        for (int i = 0; i < rail.getChildCount(); i++) {
+            View row = rail.getChildAt(i);
+            if (description.equals(row.getContentDescription())) {
+                assertTrue(hasText(row, Integer.toString(remaining)));
+                return;
+            }
+        }
+        throw new AssertionError(description);
+    }
+
+    @Test
     public void quickResume_rechecksLoginBeforeShowingQuota() throws Exception {
         // Keep the normal throttle closed for the whole transition, even on slow devices.
         java.lang.reflect.Field last = MainActivity.class.getDeclaredField("lastLoggedProbeAt");
