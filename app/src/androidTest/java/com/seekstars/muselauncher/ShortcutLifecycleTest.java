@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.TextView;
 
@@ -25,6 +26,10 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(AndroidJUnit4.class)
 public class ShortcutLifecycleTest {
@@ -222,6 +227,55 @@ public class ShortcutLifecycleTest {
             }
         }
         throw new AssertionError(description);
+    }
+
+    @Test
+    public void returningFromBackgroundWakesIdleChatWithoutClickOrReload() throws Exception {
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(normalIntent())) {
+            CountDownLatch loaded = new CountDownLatch(1);
+            AtomicReference<WebView> page = new AtomicReference<>();
+            String url = "https://muse.ai/thread/resume-fixture";
+            scenario.onActivity(a -> {
+                ViewGroup pages = a.findViewById(R.id.webContainer);
+                WebView web = (WebView) pages.getChildAt(pages.getChildCount() - 1);
+                page.set(web);
+                web.stopLoading();
+                web.setWebViewClient(new WebViewClient() {
+                    @Override public void onPageFinished(WebView view, String finished) {
+                        if (url.equals(finished)) loaded.countDown();
+                    }
+                });
+                web.loadDataWithBaseURL(url, "<body><input id='draft'><script>"
+                        + "let wakes=0,clicks=0;document.addEventListener('click',()=>clicks++);"
+                        + "document.addEventListener('pointermove',()=>{if(!document.hidden)wakes++});"
+                        + "</script></body>", "text/html", "UTF-8", url);
+            });
+            assertTrue(loaded.await(10, TimeUnit.SECONDS));
+            assertEquals("\"keep\"", evaluate(page.get(), "document.getElementById('draft').value='keep'"));
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+            String state = null;
+            for (int i = 0; i < 40; i++) {
+                state = evaluate(page.get(), "[wakes,clicks,document.getElementById('draft').value]");
+                if ("[1,0,\"keep\"]".equals(state)) break;
+                Thread.sleep(100);
+            }
+            assertEquals("[1,0,\"keep\"]", state);
+        }
+    }
+
+    private String evaluate(WebView page, String script) throws Exception {
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<String> result = new AtomicReference<>();
+        AndroidTestSupport.onMain(() -> {
+            page.evaluateJavascript(script, value -> {
+                result.set(value);
+                done.countDown();
+            });
+            return null;
+        });
+        assertTrue(done.await(5, TimeUnit.SECONDS));
+        return result.get();
     }
 
     @Test

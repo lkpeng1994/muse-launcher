@@ -359,6 +359,8 @@ public class MainActivity extends AppCompatActivity {
     private WebView currentWebView;
     private Context cachedThemedContext;
     private boolean timersPaused;
+    private WebView pendingWake;
+    private final Runnable wakeAfterBackground = this::wakeVisibleMusePage;
     private boolean inBackground;
     private boolean delayedEvictPending;
     private long lastLoggedProbeAt;
@@ -2287,11 +2289,47 @@ public class MainActivity extends AppCompatActivity {
         Account cur = store.findById(store.getCurrentId());
         if (cur != null) ProxyHelper.applyForAccount(cur.id, cur.proxy);
         else ProxyHelper.apply("");
+        scheduleForegroundWake();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) scheduleForegroundWake();
+    }
+
+    private void scheduleForegroundWake() {
+        if (pendingWake == null || !uiResumed || !hasWindowFocus()) return;
+        mainHandler.removeCallbacks(wakeAfterBackground);
+        mainHandler.postDelayed(wakeAfterBackground, 150L);
+    }
+
+    // WebView timers can be running while the web app still considers the session idle.
+    // Signal activity on the document itself, never tap an element or reload the page.
+    private void wakeVisibleMusePage() {
+        if (!uiResumed || !hasWindowFocus()) return;
+        WebView page = pendingWake;
+        pendingWake = null;
+        if (page == null || page != currentWebView || !page.isShown()
+                || !MuseUrlHelper.isMusePage(page.getUrl())) return;
+        if (getCurrentFocus() == null) page.requestFocus();
+        page.postInvalidateOnAnimation();
+        page.evaluateJavascript(
+                "(function(){"
+                + "if(!/(^|\\.)muse\\.ai$/i.test(location.hostname))return;"
+                + "requestAnimationFrame(function(){"
+                + "if(document.hidden)return;"
+                + "document.dispatchEvent(new Event('visibilitychange',{bubbles:true}));"
+                + "window.dispatchEvent(new FocusEvent('focus'));"
+                + "document.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerType:'mouse'}));"
+                + "document.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));"
+                + "});})();", null);
     }
 
     @Override
     protected void onPause() {
         uiResumed = false;
+        mainHandler.removeCallbacks(wakeAfterBackground);
         mainHandler.removeCallbacks(drawerQuotaTick);
         mainHandler.removeCallbacks(railQuotaExpiry);
         cancelRailQuotaProbe();
@@ -2315,6 +2353,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onStop() {
         super.onStop();
         inBackground = true;
+        pendingWake = currentWebView;
         if (!isChangingConfigurations() && autoApproveLevel < AutoApproveHelper.LEVEL_FULL_BACKGROUND) {
             scheduleDelayedEviction();
         }
@@ -2449,6 +2488,8 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        pendingWake = null;
+        resumeWebViewTimersIfNeeded();
         exitCustomFullscreenVideo();
         if (activeContextDialog != null) {
             try {
