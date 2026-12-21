@@ -12,6 +12,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -112,6 +114,8 @@ public final class MergedPoolStore {
         public List<Long> memberAccountIds = new ArrayList<>();
         public long activeAccountId;
         public boolean heavyMediaSticky;
+        // Ordinary groups keep membership and saved smart settings, but never route messages.
+        public boolean smartMode;
         public boolean autoHandoffOnQuota = true;
         public int quotaPolicyVersion = CURRENT_QUOTA_POLICY_VERSION;
         /** 当组内所有账号周额均用完后，用户确认「开始消耗余额」的有效截止时间（至最早周额重置时自动复原）。 */
@@ -297,6 +301,11 @@ public final class MergedPoolStore {
             }
             return null;
         }
+    }
+
+    public MergedAccountPool findSmartPoolForAccount(long accountId) {
+        MergedAccountPool group = findPoolForAccount(accountId);
+        return group != null && group.smartMode ? group : null;
     }
 
     public String getActivePoolId() {
@@ -654,6 +663,24 @@ public final class MergedPoolStore {
         }
     }
 
+    public void setSmartMode(String poolId, boolean enabled) throws IOException {
+        synchronized (gate) {
+            MergedAccountPool pool = findPoolRawNoLock(poolId);
+            if (pool == null) throw new IllegalStateException("分组不存在");
+            if (pool.smartMode == enabled) return;
+            long previousUpdate = pool.updatedAtMs;
+            pool.smartMode = enabled;
+            pool.updatedAtMs = System.currentTimeMillis();
+            try {
+                saveNoLock();
+            } catch (IOException failure) {
+                pool.smartMode = !enabled;
+                pool.updatedAtMs = previousUpdate;
+                throw failure;
+            }
+        }
+    }
+
     public void setHeavyMediaSticky(String poolId, boolean sticky) {
         synchronized (gate) {
             MergedAccountPool pool = findPoolRawNoLock(poolId);
@@ -733,7 +760,7 @@ public final class MergedPoolStore {
         if (poolId == null || poolId.isEmpty()) return false;
         synchronized (gate) {
             MergedAccountPool pool = findPoolRawNoLock(poolId);
-            if (pool == null) return false;
+            if (pool == null || !pool.smartMode) return false;
             long earliestReset = getEarliestWeeklyResetAtMs(pool, nowMs);
             pool.balanceApprovedUntilResetMs = earliestReset > nowMs
                     ? earliestReset
@@ -844,7 +871,7 @@ public final class MergedPoolStore {
     public QuotaDecision evaluateQuotaAction(String poolId, long currentAccountId, long nowMs) {
         synchronized (gate) {
             MergedAccountPool pool = findPoolRawNoLock(poolId);
-            if (pool == null || pool.memberAccountIds.isEmpty()) {
+            if (pool == null || !pool.smartMode || pool.memberAccountIds.isEmpty()) {
                 return new QuotaDecision(QUOTA_ACTION_OK, currentAccountId, 0, 0, 0L, "");
             }
             int weeklyCount = countWeeklyAvailableMembers(pool, nowMs);
@@ -934,6 +961,7 @@ public final class MergedPoolStore {
         synchronized (gate) {
             MergedAccountPool pool = findPoolRawNoLock(poolId);
             if (pool == null) throw new IllegalStateException("合并组不存在");
+            if (!pool.smartMode) throw new IllegalStateException("普通分组不支持自动分配或换号续聊");
             if (pool.memberAccountIds.isEmpty()) throw new IllegalStateException("合并组内无可用账号");
 
             boolean sticky = heavyMediaStickyOverride != null ? heavyMediaStickyOverride : pool.heavyMediaSticky;
@@ -1002,6 +1030,7 @@ public final class MergedPoolStore {
         synchronized (gate) {
             MergedAccountPool pool = findPoolRawNoLock(poolId);
             if (pool == null) throw new IllegalStateException("合并组不存在");
+            if (!pool.smartMode) throw new IllegalStateException("普通分组不支持自动分配或换号续聊");
 
             if (markFromCooldown && fromAccountId > 0L && pool.memberAccountIds.contains(fromAccountId)) {
                 PoolMemberStats fromSt = ensureStatsNoLock(pool, fromAccountId);
@@ -1100,7 +1129,7 @@ public final class MergedPoolStore {
         if (normUrl.isEmpty()) return null;
         synchronized (gate) {
             MergedAccountPool pool = findPoolRawNoLock(poolId);
-            if (pool == null) return null;
+            if (pool == null || !pool.smartMode || !pool.memberAccountIds.contains(accountId)) return null;
 
             boolean isNewStub = normUrl.toLowerCase(Locale.ROOT).endsWith("/thread/new");
             MergedPoolThread existing = null;
@@ -1182,7 +1211,7 @@ public final class MergedPoolStore {
         String snap = accountNameSnapshot == null ? "" : accountNameSnapshot.trim();
         synchronized (gate) {
             MergedAccountPool pool = findPoolRawNoLock(poolId);
-            if (pool == null || !pool.memberAccountIds.contains(accountId)) return 0;
+            if (pool == null || !pool.smartMode || !pool.memberAccountIds.contains(accountId)) return 0;
             int changed = 0;
             for (int i = 0; i < scraped.size(); i++) {
                 MergedPoolBridgeHelper.HistoryEntry e = scraped.get(i);
@@ -1536,6 +1565,8 @@ public final class MergedPoolStore {
                     }
                 }
                 p.activeAccountId = po.optLong("activeAccountId", 0L);
+                // v1 groups written before the mode selector have no smartMode field.
+                p.smartMode = po.optBoolean("smartMode", false);
                 p.heavyMediaSticky = po.optBoolean("heavyMediaSticky", false);
                 p.quotaPolicyVersion = po.optInt("quotaPolicyVersion", 0);
                 if (p.quotaPolicyVersion < CURRENT_QUOTA_POLICY_VERSION) {
@@ -1640,6 +1671,7 @@ public final class MergedPoolStore {
                 for (Long id : p.memberAccountIds) mems.put(id.longValue());
                 po.put("memberAccountIds", mems);
                 po.put("activeAccountId", p.activeAccountId);
+                po.put("smartMode", p.smartMode);
                 po.put("heavyMediaSticky", p.heavyMediaSticky);
                 po.put("autoHandoffOnQuota", p.autoHandoffOnQuota);
                 po.put("quotaPolicyVersion", p.quotaPolicyVersion);
@@ -1690,11 +1722,13 @@ public final class MergedPoolStore {
             root.put("pools", pArr);
 
             File tmp = new File(rootDir, "merged_pools.json.tmp." + randomHex(4));
-            writeUtf8(tmp, root.toString(2));
-            if (!tmp.renameTo(storeFile)) {
-                //noinspection ResultOfMethodCallIgnored
-                if (storeFile.exists()) storeFile.delete();
-                if (!tmp.renameTo(storeFile)) throw new IOException("Failed to write merged_pools.json");
+            // Never delete the user's only group file if replacement fails.
+            try {
+                writeUtf8(tmp, root.toString(2));
+                Files.move(tmp.toPath(), storeFile.toPath(), StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                if (tmp.exists()) tmp.delete();
             }
         } catch (JSONException ex) {
             throw new IOException("Serialize merged_pools.json failed", ex);
@@ -1914,6 +1948,7 @@ public final class MergedPoolStore {
         c.shortcutToken = p.shortcutToken == null ? "" : p.shortcutToken;
         c.memberAccountIds = new ArrayList<>(p.memberAccountIds);
         c.activeAccountId = p.activeAccountId;
+        c.smartMode = p.smartMode;
         c.heavyMediaSticky = p.heavyMediaSticky;
         c.autoHandoffOnQuota = p.autoHandoffOnQuota;
         c.quotaPolicyVersion = p.quotaPolicyVersion;

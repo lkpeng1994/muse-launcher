@@ -100,6 +100,23 @@ public class MusePageRuntimeTest {
         return event;
     }
 
+    @Test public void ordinaryModeRestoresNativeChatWithoutLosingDraft() throws Exception {
+        eval("window.events=[];window.MusePool={onPoolEvent:s=>events.push(JSON.parse(s))};"
+                + "window.initialFetch=window.fetch;document.querySelector('button').dataset.testid='hatch-chat-compose'");
+        for (int i = 1; i <= 2; i++) {
+            eval(MergedPoolBridgeHelper.buildStartBridgeScript("group", "Group", 1));
+            eval(MergedPoolBridgeHelper.buildStitchHistoryScript("<div>history</div>", false));
+            eval("document.querySelector('button').click()");
+            assertEquals("true", eval("!!document.getElementById('__muse_stitched_history__')"));
+            eval(MergedPoolBridgeHelper.buildStopScript());
+            eval("document.querySelector('button').click()");
+            assertEquals(Integer.toString(i), eval("events.filter(e=>e.type==='NEW_CHAT_REQUEST').length"));
+            assertEquals("true", eval("initialFetch===window.fetch && !window.__musePoolBridge"
+                    + " && !document.getElementById('__muse_stitched_history__')"
+                    + " && document.querySelector('textarea').value==='draft'"));
+        }
+    }
+
     @Test public void cancelledHandoffDoesNotSendAndActiveOneSendsOnce() throws Exception {
         File attachment = File.createTempFile("handoff", ".md", AndroidTestSupport.targetContext().getCacheDir());
         try {

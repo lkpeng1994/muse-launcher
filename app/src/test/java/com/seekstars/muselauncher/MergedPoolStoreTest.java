@@ -5,7 +5,10 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Arrays;
+import org.json.JSONObject;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
@@ -46,9 +49,73 @@ public class MergedPoolStoreTest {
     }
 
     @Test
+    public void ordinaryGroupsNeverRouteOrCollectHistory() throws Exception {
+        MergedPoolStore store = new MergedPoolStore(tmp.newFolder());
+        MergedPoolStore.MergedAccountPool group = store.createPool("普通", Arrays.asList(20L, 10L));
+        assertFalse(group.smartMode);
+        assertNull(store.findSmartPoolForAccount(20L));
+        store.setPoolActiveMember(group.id, 10L);
+        assertEquals(10L, store.getPool(group.id).activeAccountId);
+        assertNull(store.upsertThread(group.id, 10L, "https://muse.ai/thread/private", "个人", 0L, null, null, 1L));
+        assertFalse(store.approveBalanceConsumption(group.id, 1L));
+        assertThrows(IllegalStateException.class, () -> store.pickAccountForNewChat(group.id, null, 2L));
+        assertThrows(IllegalStateException.class,
+                () -> store.triggerQuotaHandoff(group.id, 10L, true, "quota", 1000L, 2L));
+        assertEquals(10L, store.getPool(group.id).activeAccountId);
+        assertTrue(store.getPool(group.id).threads.isEmpty());
+        assertEquals(0, store.getPool(group.id).memberStats.get("10").dispatchCount);
+    }
+
+    @Test
+    public void legacyGroupRetainsMembersHistoryAndSettingsAcrossModeChanges() throws Exception {
+        File root = tmp.newFolder();
+        MergedPoolStore old = new MergedPoolStore(root);
+        String id = old.createPool("实验组", Arrays.asList(9L, 2L, 5L)).id;
+        old.setSmartMode(id, true);
+        old.setPoolActiveMember(id, 2L);
+        old.setAutoHandoffOnQuota(id, false);
+        old.setHeavyMediaSticky(id, true);
+        old.updatePoolConfig(id, "实验组", "研", true, "", false, Arrays.asList("工作"), "shortcut");
+        old.upsertThread(id, 2L, "https://muse.ai/thread/original", "原记录", 0L, null, null, 10L);
+        old.updateMemberQuota(id, 2L, 100, "EXHAUSTED", 999999L, 0, 0, "", "", 100L);
+        String otherId = old.createPool("生活", Arrays.asList(3L, 4L)).id;
+
+        File file = new File(root, "merged_pools.json");
+        JSONObject legacy = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        for (int i = 0; i < 2; i++) legacy.getJSONArray("pools").getJSONObject(i).remove("smartMode");
+        Files.write(file.toPath(), legacy.toString().getBytes(StandardCharsets.UTF_8));
+        MergedPoolStore store = new MergedPoolStore(root);
+        assertFalse(store.getPool(id).smartMode);
+        assertEquals(legacy.toString(), new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        for (boolean smart : new boolean[]{true, false, true, false}) {
+            store.setSmartMode(id, smart);
+            store = new MergedPoolStore(root);
+            MergedPoolStore.MergedAccountPool pool = store.findPoolForAccount(2L);
+            assertEquals(id, pool.id);
+            assertEquals(Arrays.asList(9L, 2L, 5L), pool.memberAccountIds);
+            assertEquals(2L, pool.activeAccountId);
+            assertEquals("实验组", pool.name);
+            assertEquals("研", pool.avatar);
+            assertEquals("shortcut", pool.shortcutToken);
+            assertEquals(Collections.singletonList("工作"), pool.tags);
+            assertTrue(pool.heavyMediaSticky);
+            assertFalse(pool.autoHandoffOnQuota);
+            assertEquals("原记录", pool.threads.get(0).title);
+            assertEquals(smart, pool.smartMode);
+            assertEquals(smart, store.findSmartPoolForAccount(2L) != null);
+            assertEquals(smart ? MergedPoolStore.QUOTA_ACTION_SILENT_SWITCH_WEEKLY : MergedPoolStore.QUOTA_ACTION_OK,
+                    store.evaluateQuotaAction(id, 2L, 200L).action);
+            assertFalse(store.getPool(otherId).smartMode);
+            assertEquals(Arrays.asList(3L, 4L), store.getPool(otherId).memberAccountIds);
+            assertEquals(otherId, store.getActivePoolId());
+        }
+    }
+
+    @Test
     public void pickAccountForNewChat_roundRobinsAndRespectsCooldown() throws Exception {
         MergedPoolStore store = new MergedPoolStore(tmp.newFolder("pools2"));
         MergedPoolStore.MergedAccountPool pool = store.createPool("日常池", Arrays.asList(10L, 20L, 30L), 1_000_000L);
+        store.setSmartMode(pool.id, true);
 
         MergedPoolStore.PoolRouteResult r1 = store.pickAccountForNewChat(pool.id, false, 1_001_000L);
         MergedPoolStore.PoolRouteResult r2 = store.pickAccountForNewChat(pool.id, false, 1_002_000L);
@@ -69,6 +136,7 @@ public class MergedPoolStoreTest {
     public void updatePoolMembers_warnsOrphanedThreadsAndReassignsActive() throws Exception {
         MergedPoolStore store = new MergedPoolStore(tmp.newFolder("pools3"));
         MergedPoolStore.MergedAccountPool pool = store.createPool("视频组", Arrays.asList(1L, 2L, 3L), 1_000_000L);
+        store.setSmartMode(pool.id, true);
         store.upsertThread(pool.id, 1L, "https://muse.ai/chat/aaa", "金融早报", 0L, null, null, 1_001_000L);
         store.upsertThread(pool.id, 2L, "https://muse.ai/chat/bbb", "配图优化", 0L, null, null, 1_002_000L);
 
@@ -134,6 +202,7 @@ public class MergedPoolStoreTest {
         File dir = tmp.newFolder("pool_prune");
         MergedPoolStore store = new MergedPoolStore(dir);
         MergedPoolStore.MergedAccountPool pool = store.createPool("视频组", Arrays.asList(1L, 2L), 1000L);
+        store.setSmartMode(pool.id, true);
 
         // 1) /thread/new 占位记录在真实 /thread/<uuid> 到达时原地升级，不留重复项
         store.upsertThread(pool.id, 1L, "https://muse.ai/thread/new", null, 0L, null, null, 2000L);
@@ -185,6 +254,7 @@ public class MergedPoolStoreTest {
         File dir = tmp.newFolder("pool_cfg_unavail");
         MergedPoolStore store = new MergedPoolStore(dir);
         MergedPoolStore.MergedAccountPool pool = store.createPool("联合工作组", Arrays.asList(1L, 2L, 3L), 1000L);
+        store.setSmartMode(pool.id, true);
 
         // 1) 普通号同款配置持久化：头像/名称/代理/标签/快捷方式令牌
         assertTrue(store.updatePoolConfig(pool.id, "主工作组", "联", true,
@@ -262,6 +332,7 @@ public class MergedPoolStoreTest {
         long t0 = 1_700_000_000_000L;
         long resetAt = t0 + 7L * 24 * 3600 * 1000L;
         MergedPoolStore.MergedAccountPool pool = store.createPool("周额优先组", Arrays.asList(1L, 2L), t0);
+        store.setSmartMode(pool.id, true);
         // 默认开启无感自动切号
         assertTrue(pool.autoHandoffOnQuota);
 

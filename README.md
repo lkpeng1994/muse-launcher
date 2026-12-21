@@ -36,7 +36,8 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 
 | 功能 | 说明 |
 |---|---|
-| 🔗 合并会话 / 联合工作组（v1.6.0 · 初步测试） | 将多个隔离账号合并为一个统一工作组：**周额最优先自动无感切号**（全员周额耗尽前绝不偷偷扣余额，全耗尽后弹窗确认再切余额模式）、**跨号图文 / 250MB 视频流式无缝续聊**（双缓冲切换 + 原生风格上下文缝合 + 临时媒体阅后即焚）、**统一原生对话列表**（支持新旁聊/已有旁聊直接打开、成员变动导致失效会话可见并可一键恢复）、**与普通账号齐平的完整配置**（头像/名称/代理/标签/桌面快捷方式）与极简零滑动顶栏。*该功能经初步测试，使用中如有问题欢迎通过 Issue 反馈。* |
+| 📂 普通分组（默认） | 手动选择账号，每个账号独立聊天。保留额度圈、项目名搜索和分组快捷方式。 |
+| 🔗 智能号池（按组开启） | 新建跨号对话优先选择周额度充足的成员，支持自动切号、手动换号续聊和跨号历史。续聊时可能将近期聊天和附件发送到组内其他账号。 |
 | 🔐 多账号完全隔离 | 每账号独立 WebView Profile，Cookie / 存储 / 登录态互不相通 |
 | ↕️ 账号拖动排序（v1.6.0） | 抽屉长按拖动排序，同时支持菜单「调整位置」（上移 / 下移 / 置顶 / 置底），顺序持久保存（感谢 [@does00](https://github.com/does00)） |
 | 🌍 多语言支持（v1.5.1） | 全局设置支持切换 **跟随系统 / 简体中文 / English**，原生界面与 WebView 语言同步生效 |
@@ -115,6 +116,10 @@ adb shell am start -n com.seekstars.muselauncher/.MainActivity \
 
 ### 额度版（可与原版并装）
 
+从 1.7.1 起，覆盖升级时保留已有分组及成员，未设置模式的旧组和新组都默认使用普通分组。打开账号菜单，点击分组右侧的「⋯」选择「切换为智能号池」或「切换为普通分组」。各组独立保存，切换模式无需解散或重新添加账号。
+
+普通分组只手动切号，不汇总聊天、不跨账号续聊。切回普通分组后，原有跨号历史和智能号池设置仍然保留，再次启用时可用。智能号池里的「自动无感切号」仅控制自动续聊，关闭它仍可使用跨号历史等功能。
+
 左侧默认展开工作组。大图标代表工作组，右下角的 `×4` 表示组内有 4 个账号。下方缩进的小图标代表子账号，点击即可切换。可在账号菜单中点击分组箭头收起或展开成员。
 
 左侧仅用额度圈显示剩余周额度。工作组图标显示当前活跃成员的额度，子账号和独立账号各自显示自己的额度。蓝色半圈表示还剩 50%，灰色实线表示已用尽，灰色虚线表示未登录、尚未获取或缓存已过期。
@@ -157,7 +162,8 @@ Muse 聊天页左上角的圆圈只显示当前账号的剩余周额度。例如
 
 | Feature | Description |
 |---|---|
-| 🔗 Merged Sessions / Workgroup (v1.6.0 · Beta) | Merge multiple isolated accounts into one unified workspace: **weekly-quota-first silent auto-handoff** (never silently spends paid balance while any member has weekly quota; prompts once before using balance only when all weekly quotas are exhausted), **cross-account image & 250 MB streamed video continuation** with native-style context stitching and ephemeral media cleanup, **unified native conversation list** (works in new and existing side chats, surfaces unavailable threads after member changes with one-tap recovery), full config parity (avatar, name, proxy, tags, shortcuts), and a minimal zero-scroll top bar. *Preliminarily tested — please report any issues via GitHub Issues.* |
+| 📂 Normal groups (default) | Select members manually with separate chats, weekly quota rings and project search. Upgrading keeps existing groups and membership. |
+| 🔗 Smart Pool (per group) | Switch modes from the group menu. Smart Pool supports quota-based routing, combined history and conversation handoffs that may send recent messages and attachments to another member. Switching back preserves saved settings and history. |
 | 🔐 True Account Isolation | Dedicated AndroidX WebView `Profile` per account — cookies, storage, and login sessions never mix |
 | Weekly quota in the account drawer | Each account and expanded group member shows its last known weekly quota ring and a reset countdown when available. Select each signed-in account once to populate its data. A dashed ring means unknown, a solid gray ring means depleted. |
 | ↕️ Account Drag-Reorder (v1.6.0) | Long-press to drag-reorder accounts in the drawer or use the overflow **Reorder** menu (Up / Down / Top / Bottom), persisted across restarts (thanks [@does00](https://github.com/does00)) |

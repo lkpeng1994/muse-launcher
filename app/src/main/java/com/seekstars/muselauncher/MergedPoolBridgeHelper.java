@@ -69,14 +69,14 @@ public final class MergedPoolBridgeHelper {
      */
     public static String buildEarlyNetworkSpyScript() {
         return "(function(){try{"
-                + "if(window.__museEarlySpyInstalled)return;window.__museEarlySpyInstalled=true;"
+                + "window.__museSpyEnabled=true;if(window.__museEarlySpyInstalled)return;window.__museEarlySpyInstalled=true;"
                 + "var RE_WS_OOC=/\"(?:out_of_credits|quota_exceeded|insufficient_credits|rate_limit_exceeded)\"/i;"
                 + "var OrigWS=window.WebSocket;"
                 + "if(typeof OrigWS==='function'&&!OrigWS.__musePoolWrapped){"
                 + "  var WrappedWS=function(url,protocols){"
                 + "    var ws=(arguments.length>1)?new OrigWS(url,protocols):new OrigWS(url);"
                 + "    try{ws.addEventListener('message',function(ev){"
-                + "      try{var d=ev&&ev.data;if(typeof d==='string'&&d.length<16000&&RE_WS_OOC.test(d)){"
+                + "      try{if(!window.__museSpyEnabled)return;var d=ev&&ev.data;if(typeof d==='string'&&d.length<16000&&RE_WS_OOC.test(d)){"
                 + "        var m=d.match(RE_WS_OOC);var sig='ws:'+(m?m[0].replace(/\"/g,''):'out_of_credits');"
                 + "        if(window.__musePoolBridge&&typeof window.__musePoolBridge.onQuotaSignal==='function'){window.__musePoolBridge.onQuotaSignal(sig);}"
                 + "        else{window.__musePendingQuotaSignal={sig:sig,at:Date.now()};}"
@@ -107,7 +107,24 @@ public final class MergedPoolBridgeHelper {
     }
 
     public static String buildStopScript() {
-        return "(function(){try{if(window.__musePoolBridge&&window.__musePoolBridge.stop){window.__musePoolBridge.stop();}}catch(e){}})();";
+        return """
+                (() => {
+                  window.__museSpyEnabled = false;
+                  delete window.__musePendingQuotaSignal;
+                  window.__musePoolBridge?.stop();
+                  delete window.__musePoolBridge;
+                  window.__museStitchObserver?.disconnect();
+                  delete window.__museStitchObserver;
+                  window.__museHandoffGeneration = (window.__museHandoffGeneration || 0) + 1;
+                  for (const id of ['__muse_stitched_history__', '__muse_stitch_style__',
+                                    '__muse_sidechat_fix_style__', '__muse_merged_drawer_style__'])
+                    document.getElementById(id)?.remove();
+                  for (const el of document.querySelectorAll('[data-muse-hidden-draft]')) {
+                    el.style.display = '';
+                    el.removeAttribute('data-muse-hidden-draft');
+                  }
+                })();
+                """;
     }
 
     public static String buildSetPausedScript(boolean paused) {
@@ -498,7 +515,7 @@ public final class MergedPoolBridgeHelper {
                 + "setQuotaGuard:function(mode){quotaGuard=(mode&&typeof mode==='string')?mode:'allow';this._quotaGuard=quotaGuard;},"
                 + "setPaused:function(p){paused=!!p;if(paused){lastSendAt=0;closeNativeDrawerIfOpen();}else if(!document.hidden){if(closeDrawerOnResume){closeDrawerOnResume=false;closeNativeDrawerIfOpen();}setTimeout(ensureSideChatSwitcher,80);setTimeout(scrapeHistory,120);setTimeout(function(){probeQuota(false);},350);}},"
                 + "setMergedThreads:function(items,header){mergedItems=items||[];mergedHeader=header||'';this._mergedItems=mergedItems;this._mergedHeader=mergedHeader;renderMergedHistoryInsideDrawer();},"
-                + "stop:function(){active=false;document.removeEventListener('click',onClickCapture,true);document.removeEventListener('keydown',onKeyDownCapture,true);document.removeEventListener('visibilitychange',onVis);if(pollTimer){clearInterval(pollTimer);pollTimer=null;}if(quotaTimer){clearInterval(quotaTimer);quotaTimer=null;}if(autoOpenTimer){clearInterval(autoOpenTimer);autoOpenTimer=null;}if(domObserver){try{domObserver.disconnect();}catch(e){}domObserver=null;}try{var mh=document.getElementById('__muse_merged_history__');if(mh&&mh.parentNode)mh.parentNode.removeChild(mh);var db=document.getElementById('__muse_draft_switcher__');if(db&&db.parentNode)db.parentNode.removeChild(db);}catch(e){}}};"
+                + "stop:function(){active=false;if(origFetch&&window.fetch===wrapped)window.fetch=origFetch;document.removeEventListener('click',onClickCapture,true);document.removeEventListener('keydown',onKeyDownCapture,true);document.removeEventListener('visibilitychange',onVis);if(pollTimer){clearInterval(pollTimer);pollTimer=null;}if(quotaTimer){clearInterval(quotaTimer);quotaTimer=null;}if(autoOpenTimer){clearInterval(autoOpenTimer);autoOpenTimer=null;}if(domObserver){try{domObserver.disconnect();}catch(e){}domObserver=null;}try{var mh=document.getElementById('__muse_merged_history__');if(mh&&mh.parentNode)mh.parentNode.removeChild(mh);var db=document.getElementById('__muse_draft_switcher__');if(db&&db.parentNode)db.parentNode.removeChild(db);}catch(e){}}};"
                 + "if(window.__musePendingQuotaSignal&&(Date.now()-window.__musePendingQuotaSignal.at)<15000){var ps=window.__musePendingQuotaSignal.sig;window.__musePendingQuotaSignal=null;emitQuota(ps);}"
                 + "})();";
     }
@@ -716,7 +733,7 @@ public final class MergedPoolBridgeHelper {
                 + "  if(b.parentNode!==target)target.insertBefore(b,target.firstChild);"
                 + "  return true;"
                 + "}"
-                + "mount();var obs=new MutationObserver(function(){if(!document.getElementById('__muse_stitched_history__'))mount();});"
+                + "window.__museStitchObserver?.disconnect();mount();var obs=window.__museStitchObserver=new MutationObserver(function(){if(!document.getElementById('__muse_stitched_history__'))mount();});"
                 + "if(document.body)obs.observe(document.body,{childList:true,subtree:true});"
                 + "setTimeout(function(){try{obs.disconnect();}catch(e){}},20000);return '1';"
                 + "}catch(e){return '0';}})();";
@@ -808,15 +825,17 @@ public final class MergedPoolBridgeHelper {
         String jsReveal = JSONObject.quote(revealToken == null ? "" : revealToken);
         return "(function(){"
                 + "var TOKEN=" + jsToken + ",REVEAL=" + jsReveal + ",AUTO=" + (autoSend ? "true" : "false") + ",ITEMS=" + meta + ",tries=0;"
-                + "function notifyReveal(){if(REVEAL){try{if(window.MusePool&&typeof window.MusePool.onHandoffRevealReady==='function')window.MusePool.onHandoffRevealReady(REVEAL);}catch(x){}}}"
+                + "var generation=window.__museHandoffGeneration||0;"
+                + "function cancelled(){return generation!==(window.__museHandoffGeneration||0);}"
+                + "function notifyReveal(){if(REVEAL&&!cancelled()){try{if(window.MusePool&&typeof window.MusePool.onHandoffRevealReady==='function')window.MusePool.onHandoffRevealReady(REVEAL);}catch(x){}}}"
                 + "function isHydrated(el){try{return Object.keys(el).some(function(k){return k.indexOf('__reactProps')===0||k.indexOf('__reactFiber')===0;});}catch(e){return true;}}"
                 + "function isSendBtn(b){var aria=(b.getAttribute('aria-label')||'').trim();var sig=[aria,b.getAttribute('title'),b.getAttribute('data-testid'),b.innerText].join(' ').trim();if(/(语音|附加|返回|voice|attach|back|upload|mic)/i.test(sig))return false;return /^(发送|提交|send|submit)$/i.test(aria)||/(发送消息|发送提示|\\bsend\\b)/i.test(sig);}"
-                + "function tryAutoSend(attempt){if(!AUTO)return;try{"
+                + "function tryAutoSend(attempt){if(!AUTO||cancelled())return;try{"
                 + "if(!window.MusePool||!window.MusePool.canSendHandoff(REVEAL))return;"
                 + "var btns=Array.prototype.slice.call(document.querySelectorAll('button,[role=\"button\"],input[type=\"submit\"]'));var sb=null;for(var j=btns.length-1;j>=0;j--){var b=btns[j];var r=b.getBoundingClientRect();if(!r||r.width<10||r.height<10)continue;if(isSendBtn(b)){sb=b;break;}}if(sb&&!sb.disabled&&sb.getAttribute('aria-disabled')!=='true'){sb.click();return;}if((attempt||0)<16)setTimeout(function(){tryAutoSend((attempt||0)+1);},350);}catch(e){}}"
                 + "async function run(){"
                 + "  var retry=false;"
-                + "  try{"
+                + "  try{if(cancelled())return;"
                 + "    var inputs=document.querySelectorAll('input[type=\"file\"]');"
                 + "    var fi=inputs&&inputs.length?inputs[inputs.length-1]:null;"
                 + "    if(!fi||(!isHydrated(fi)&&tries<20)){if(++tries<24){retry=true;setTimeout(run,250);return;}if(!fi){notifyReveal();return;}}"
@@ -828,11 +847,12 @@ public final class MergedPoolBridgeHelper {
                 + "      var blob=await resp.blob();"
                 + "      if(blob.size>0)dt.items.add(new File([blob],it.name,{type:it.mime||blob.type||'application/octet-stream'}));"
                 + "    }"
+                + "    if(cancelled())return;"
                 + "    if(dt.files&&dt.files.length>0){"
                 + "      fi.files=dt.files;"
                 + "      fi.dispatchEvent(new Event('input',{bubbles:true}));"
                 + "      fi.dispatchEvent(new Event('change',{bubbles:true}));"
-                + "      setTimeout(function(){try{if(!document.querySelector('button[aria-label*=\"移除\"],button[aria-label*=\"Remove\"]')){fi.dispatchEvent(new Event('change',{bubbles:true}));}}catch(e){}},280);"
+                + "      setTimeout(function(){try{if(!cancelled()&&!document.querySelector('button[aria-label*=\"移除\"],button[aria-label*=\"Remove\"]')){fi.dispatchEvent(new Event('change',{bubbles:true}));}}catch(e){}},280);"
                 + "    }"
                 + "    setTimeout(function(){notifyReveal();if(AUTO&&dt.files.length===ITEMS.length)setTimeout(function(){tryAutoSend(0);},420);},520);"
                 + "  }catch(e){notifyReveal();}finally{"

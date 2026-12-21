@@ -250,6 +250,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean sharedListDirty = true;
     private final Set<String> selectedSharedItemIds = new HashSet<>();
     private Uri pendingSharedFeedUri;
+    private long pendingPoolFeedAccount = -1L;
     private long pendingSharedFeedExpiresAt;
     private View railSharedWrap;
     private ImageButton btnRailShared;
@@ -1679,7 +1680,7 @@ public class MainActivity extends AppCompatActivity {
                     webErrored.put((int) a.id, false);
                 }
                 if (mergedPools != null && url != null && MuseUrlHelper.isMusePage(url)
-                        && mergedPools.findPoolForAccount(a.id) != null) {
+                        && mergedPools.findSmartPoolForAccount(a.id) != null) {
                     view.evaluateJavascript(MergedPoolBridgeHelper.buildEarlyNetworkSpyScript(), null);
                 }
                 if (a.id == store.getCurrentId()) {
@@ -1810,7 +1811,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                                              FileChooserParams params) {
-                return handleShowFileChooser(callback, params);
+                return handleShowFileChooser(view, callback, params);
             }
 
             @Override
@@ -1988,7 +1989,7 @@ public class MainActivity extends AppCompatActivity {
 
     // ---------- 附件上传（修复 + 号上传失败） ----------
 
-    private boolean handleShowFileChooser(ValueCallback<Uri[]> callback,
+    private boolean handleShowFileChooser(WebView page, ValueCallback<Uri[]> callback,
                                           WebChromeClient.FileChooserParams params) {
         if (fileCallback != null) {
             fileCallback.onReceiveValue(null);
@@ -1997,7 +1998,7 @@ public class MainActivity extends AppCompatActivity {
         clearPendingCameraCapture();
 
         // 优先级 1：用户刚在共享区点击了「投喂给当前账号」，零弹窗直接回填 FileProvider Uri
-        Uri armed = consumePendingSharedFeedUri();
+        Uri armed = page == currentWebView ? consumePendingSharedFeedUri() : null;
         if (armed != null) {
             callback.onReceiveValue(new Uri[]{armed});
             toast(getString(R.string.toast_shared_feed_done));
@@ -3986,6 +3987,18 @@ public class MainActivity extends AppCompatActivity {
         cancelPoolReveal();
         memberSelectionVersion++;
         sendableHandoffToken = null;
+        if (pendingPoolFeedAccount > 0L) {
+            pendingSharedFeedUri = null;
+            pendingPoolFeedAccount = -1L;
+        }
+        if (!pendingPoolHandoffs.isEmpty()) {
+            pendingPoolHandoffs.clear();
+            for (StreamedHandoffSession session : activeMediaStreams.values()) {
+                discardAttachments(session.snapshotFiles());
+            }
+            activeMediaStreams.clear();
+            poolHandoffBusy = false;
+        }
         if (!pendingRevealActions.isEmpty()) {
             pendingRevealActions.clear();
             poolHandoffBusy = false;
@@ -4021,7 +4034,7 @@ public class MainActivity extends AppCompatActivity {
         if (manualSelection) {
             cancelPoolNavigation();
             MergedPoolStore.MergedAccountPool pool = mergedPools == null ? null : mergedPools.findPoolForAccount(id);
-            manualMemberId = pool == null ? -1L : id;
+            manualMemberId = pool != null && pool.smartMode ? id : -1L;
             if (pool != null) {
                 mergedPools.setActivePoolId(pool.id);
                 mergedPools.setPoolActiveMember(pool.id, id);
@@ -4580,7 +4593,7 @@ public class MainActivity extends AppCompatActivity {
         splash.setVisibility(View.GONE);
     }
 
-    // Standalone accounts have no pool bridge running. Read only their own subscription
+    // Standalone and ordinary group accounts read only their own subscription
     // from the selected profile, never start pool routing or poll background accounts.
     private void scheduleRailQuotaProbe() {
         mainHandler.removeCallbacks(railQuotaProbe);
@@ -4597,7 +4610,7 @@ public class MainActivity extends AppCompatActivity {
         return uiResumed && a != null && a.logged && currentWebView != null
                 && currentWebView == webViews.get(a.id)
                 && MuseUrlHelper.isMusePage(currentWebView.getUrl())
-                && (mergedPools == null || mergedPools.findPoolForAccount(a.id) == null);
+                && (mergedPools == null || mergedPools.findSmartPoolForAccount(a.id) == null);
     }
 
     private void probeSelectedRailQuota() {
@@ -5451,8 +5464,12 @@ public class MainActivity extends AppCompatActivity {
     private Uri consumePendingSharedFeedUri() {
         Uri uri = pendingSharedFeedUri;
         long exp = pendingSharedFeedExpiresAt;
+        long poolAccount = pendingPoolFeedAccount;
+        pendingPoolFeedAccount = -1L;
         pendingSharedFeedUri = null;
         pendingSharedFeedExpiresAt = 0L;
+        if (poolAccount > 0L && (poolAccount != store.getCurrentId() || mergedPools == null
+                || mergedPools.findSmartPoolForAccount(poolAccount) == null)) return null;
         if (uri != null && SystemClock.uptimeMillis() <= exp) return uri;
         return null;
     }
@@ -6090,6 +6107,7 @@ public class MainActivity extends AppCompatActivity {
                     if (cm != null) {
                         cm.setPrimaryClip(ClipData.newPlainText("Muse Handoff", payload.handoffPrompt));
                     }
+                    pendingPoolFeedAccount = -1L;
                     pendingSharedFeedUri = contentUri;
                     pendingSharedFeedExpiresAt = SystemClock.uptimeMillis() + SHARED_FEED_ARM_MS;
                     if (drawerLayout != null && drawerLayout.isDrawerOpen(drawerContent)) {
@@ -6988,6 +7006,7 @@ public class MainActivity extends AppCompatActivity {
             try {
                 Uri contentUri = FileProvider.getUriForFile(
                         MainActivity.this, BuildConfig.APPLICATION_ID + ".fileprovider", attachment.file);
+                pendingPoolFeedAccount = -1L;
                 pendingSharedFeedUri = contentUri;
                 pendingSharedFeedExpiresAt = SystemClock.uptimeMillis() + SHARED_FEED_ARM_MS;
             } catch (Exception ex) {
@@ -7410,11 +7429,67 @@ public class MainActivity extends AppCompatActivity {
         refreshMergedPoolBar();
     }
 
+    private OverflowMenuItem groupModeItem(MergedPoolStore.MergedAccountPool group) {
+        int label = group.smartMode ? R.string.group_use_normal : R.string.group_use_smart;
+        return new OverflowMenuItem(getString(label), null, false, false, false, () -> {
+            if (group.smartMode) {
+                setGroupMode(group.id, false);
+            } else {
+                new AlertDialog.Builder(this)
+                        .setTitle(R.string.group_use_smart)
+                        .setMessage(R.string.group_smart_description)
+                        .setPositiveButton(R.string.group_use_smart, (d, w) -> setGroupMode(group.id, true))
+                        .setNegativeButton(R.string.btn_cancel, null)
+                        .show();
+            }
+        });
+    }
+
+    private void setGroupMode(String groupId, boolean smart) {
+        MergedPoolStore.MergedAccountPool group = mergedPools.getPool(groupId);
+        if (group == null || group.smartMode == smart) return;
+        try {
+            mergedPools.setSmartMode(groupId, smart);
+        } catch (IOException e) {
+            toast(getString(R.string.toast_config_save_failed));
+            return;
+        }
+        long currentId = store.getCurrentId();
+        boolean currentGroup = group.memberAccountIds.contains(currentId);
+        if (currentGroup) {
+            boolean preloading = pendingPreloadReveal != null || poolHandoffBusy;
+            cancelPoolNavigation();
+            // Off-screen preloading can temporarily apply a different member's proxy.
+            Account current = store.findById(currentId);
+            if (preloading && current != null) ProxyHelper.applyForAccount(currentId, current.proxy);
+            cancelRailQuotaProbe();
+            activeQuotaPoolId = null;
+            activeQuotaBalanceConfirmMode = false;
+            manualMemberId = -1L;
+        }
+        // Stop every warm page, including hidden members. Switching modes never reloads a tab.
+        if (!smart) {
+            Map<Long, WebView> pages = webViews.snapshot();
+            for (long id : group.memberAccountIds) {
+                WebView page = pages.get(id);
+                if (page != null) page.evaluateJavascript(MergedPoolBridgeHelper.buildStopScript(), null);
+            }
+        }
+        if (currentGroup) {
+            if (smart) syncWebViewPoolBridge(currentWebView, currentId);
+            else scheduleRailQuotaProbe();
+        }
+        renderAccounts();
+        refreshMergedPoolBar();
+        toast(getString(smart ? R.string.group_smart : R.string.group_normal));
+    }
+
     private void showPoolBarMoreMenu(View anchor, MergedPoolStore.MergedAccountPool pool) {
         if (pool == null) return;
         String onText = getString(R.string.gs_state_on);
         String offText = getString(R.string.gs_state_off);
         List<OverflowMenuItem> items = new ArrayList<>();
+        items.add(groupModeItem(pool));
         items.add(new OverflowMenuItem(getString(R.string.pool_menu_new_chat), null, false, false, false,
                 () -> startMergedPoolNewChat(pool.id)));
         items.add(new OverflowMenuItem(getString(R.string.pool_menu_manual_handoff), null, false, false, false,
@@ -7449,6 +7524,7 @@ public class MainActivity extends AppCompatActivity {
     private void showPoolCardMenu(View anchor, MergedPoolStore.MergedAccountPool pool) {
         if (pool == null) return;
         List<OverflowMenuItem> items = new ArrayList<>();
+        items.add(groupModeItem(pool));
         items.add(new OverflowMenuItem(getString(R.string.pool_menu_config), null, false, false, false,
                 () -> openPoolConfig(pool.id)));
         items.add(new OverflowMenuItem(getString(R.string.cd_rename), null, false, false, false, () -> {
@@ -7459,8 +7535,10 @@ public class MainActivity extends AppCompatActivity {
         }));
         items.add(new OverflowMenuItem(getString(R.string.pool_btn_edit_members), null, false, false, false,
                 () -> showEditMergedPoolDialog(pool)));
-        items.add(new OverflowMenuItem(getString(R.string.pool_menu_history), null, false, false, false,
-                () -> showMergedPoolHistoryDialog(pool)));
+        if (pool.smartMode) {
+            items.add(new OverflowMenuItem(getString(R.string.pool_menu_history), null, false, false, false,
+                    () -> showMergedPoolHistoryDialog(pool)));
+        }
         items.add(new OverflowMenuItem(getString(R.string.pool_btn_dissolve), null, false, true, true,
                 () -> confirmDissolveMergedPool(pool)));
         showOverflowMenuPopup(anchor, items);
@@ -7629,7 +7707,7 @@ public class MainActivity extends AppCompatActivity {
         }
         int healthy = mergedPools.countHealthyMembers(pool, now);
         int cooled = members.size() - healthy;
-        int unavailThreads = countPoolUnavailableThreads(pool);
+        int unavailThreads = pool.smartMode ? countPoolUnavailableThreads(pool) : 0;
 
         int textPrimary = ContextCompat.getColor(tc, R.color.text_primary);
         int textMuted = ContextCompat.getColor(tc, R.color.text_muted);
@@ -7723,7 +7801,9 @@ public class MainActivity extends AppCompatActivity {
 
         String subLine;
         MergedPoolStore.PoolMemberStats activeSt = pool.memberStats.get(String.valueOf(activeMember.id));
-        if (unavailThreads > 0) {
+        if (!pool.smartMode) {
+            subLine = activeMember.name;
+        } else if (unavailThreads > 0) {
             subLine = activeMember.name + getString(R.string.pool_sub_unavail_fmt, unavailThreads);
         } else if (MergedPoolStore.areAllWeeklyQuotasExhausted(pool, now) && MergedPoolStore.isBalanceApproved(pool, now)) {
             subLine = getString(R.string.pool_sub_balance_fmt, activeMember.name);
@@ -7738,7 +7818,8 @@ public class MainActivity extends AppCompatActivity {
             subLine = getString(R.string.pool_sub_ready_short_fmt, activeMember.name, healthy);
         }
         TextView tvSub = new TextView(tc);
-        tvSub.setText(subLine);
+        tvSub.setText(getString(pool.smartMode ? R.string.group_smart : R.string.group_normal)
+                + " · " + subLine);
         tvSub.setTextColor(unavailThreads > 0 ? 0xFFF87171 : textMuted);
         tvSub.setTextSize(11.5f);
         tvSub.setPadding(0, dp(2), 0, 0);
@@ -7830,7 +7911,7 @@ public class MainActivity extends AppCompatActivity {
     private View makeExpandedPoolMemberRow(Context tc, MergedPoolStore.MergedAccountPool pool, Account m,
                                            long curId, long now, int textPrimary, int textMuted) {
         boolean isCur = m.id == curId;
-        boolean cooled = MergedPoolStore.isInCooldown(pool, m.id, now);
+        boolean cooled = pool.smartMode && MergedPoolStore.isInCooldown(pool, m.id, now);
         MergedPoolStore.PoolMemberStats st = pool.memberStats.get(String.valueOf(m.id));
         int uses = st != null ? st.dispatchCount : 0;
 
@@ -7863,28 +7944,34 @@ public class MainActivity extends AppCompatActivity {
         row.addView(quota.avatar);
         info.addView(quota);
 
-        int tier = MergedPoolStore.classifyMemberTier(pool, m.id, now);
-        String dot = tier == MergedPoolStore.TIER_EXHAUSTED ? ("🔴 " + getString(R.string.pool_member_cool))
-                : (tier == MergedPoolStore.TIER_BALANCE_ONLY ? ("🟡 " + (isCur ? getString(R.string.pool_member_active) : getString(R.string.pool_member_idle)))
-                : (isCur ? ("🔵 " + getString(R.string.pool_member_active)) : ("🟢 " + getString(R.string.pool_member_idle))));
-        StringBuilder meta = new StringBuilder(dot);
-        if (st != null && st.weeklyPercentUsed >= 0) {
-            if (MergedPoolStore.isWeeklyExhausted(st, now)) {
-                meta.append(" · ").append(getString(R.string.pool_member_weekly_done));
-            } else {
-                int rem = Math.max(0, 100 - MergedPoolStore.effectiveWeeklyPercent(st, now));
-                meta.append(" · ").append(getString(R.string.pool_member_weekly_rem_fmt, rem));
-            }
-            if (st.topupBalance > 0L) {
-                meta.append(" · ").append(getString(R.string.pool_member_has_balance));
-            }
-        } else {
-            meta.append(" · ").append(getString(R.string.pool_member_uses_fmt, uses));
-        }
         TextView tvMeta = new TextView(tc);
-        tvMeta.setText(meta.toString());
-        tvMeta.setTextColor(tier == MergedPoolStore.TIER_EXHAUSTED ? 0xFFF87171
-                : (tier == MergedPoolStore.TIER_BALANCE_ONLY ? 0xFFF59E0B : textMuted));
+        if (!pool.smartMode) {
+            String status = getString(m.logged ? R.string.status_logged : R.string.status_not_logged);
+            tvMeta.setText(isCur ? getString(R.string.pool_member_active) + " · " + status : status);
+            tvMeta.setTextColor(textMuted);
+        } else {
+            int tier = MergedPoolStore.classifyMemberTier(pool, m.id, now);
+            String dot = tier == MergedPoolStore.TIER_EXHAUSTED ? ("🔴 " + getString(R.string.pool_member_cool))
+                    : (tier == MergedPoolStore.TIER_BALANCE_ONLY ? ("🟡 " + (isCur ? getString(R.string.pool_member_active) : getString(R.string.pool_member_idle)))
+                    : (isCur ? ("🔵 " + getString(R.string.pool_member_active)) : ("🟢 " + getString(R.string.pool_member_idle))));
+            StringBuilder meta = new StringBuilder(dot);
+            if (st != null && st.weeklyPercentUsed >= 0) {
+                if (MergedPoolStore.isWeeklyExhausted(st, now)) {
+                    meta.append(" · ").append(getString(R.string.pool_member_weekly_done));
+                } else {
+                    int rem = Math.max(0, 100 - MergedPoolStore.effectiveWeeklyPercent(st, now));
+                    meta.append(" · ").append(getString(R.string.pool_member_weekly_rem_fmt, rem));
+                }
+                if (st.topupBalance > 0L) {
+                    meta.append(" · ").append(getString(R.string.pool_member_has_balance));
+                }
+            } else {
+                meta.append(" · ").append(getString(R.string.pool_member_uses_fmt, uses));
+            }
+            tvMeta.setText(meta.toString());
+            tvMeta.setTextColor(tier == MergedPoolStore.TIER_EXHAUSTED ? 0xFFF87171
+                    : (tier == MergedPoolStore.TIER_BALANCE_ONLY ? 0xFFF59E0B : textMuted));
+        }
         tvMeta.setTextSize(10f);
         tvMeta.setMaxLines(1);
         tvMeta.setEllipsize(TextUtils.TruncateAt.END);
@@ -7954,7 +8041,7 @@ public class MainActivity extends AppCompatActivity {
     private void refreshMergedPoolBar() {
         if (mergedPoolBar == null) return;
         MergedPoolStore.MergedAccountPool pool = getCurrentMergedPool();
-        if (pool == null) {
+        if (pool == null || !pool.smartMode) {
             mergedPoolBar.setVisibility(View.GONE);
             if (mergedQuotaBanner != null) mergedQuotaBanner.setVisibility(View.GONE);
             return;
@@ -8035,7 +8122,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void injectPoolHistoryIntoWebView(WebView wv, MergedPoolStore.MergedAccountPool pool) {
-        if (wv == null || pool == null) return;
+        if (wv == null || pool == null || !pool.smartMode || wv != currentWebView
+                || !pool.memberAccountIds.contains(store.getCurrentId())) return;
         Set<Long> memberSet = new HashSet<>(pool.memberAccountIds);
         wv.evaluateJavascript(MergedPoolBridgeHelper.buildInjectMergedHistoryScript(
                 pool.name, pool.threads, wv.getUrl(),
@@ -8087,7 +8175,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void syncQuotaGuardForWebView(WebView wv, MergedPoolStore.MergedAccountPool pool, long accountId) {
-        if (wv == null || pool == null || mergedPools == null) return;
+        if (wv == null || pool == null || !pool.smartMode || !pool.memberAccountIds.contains(accountId)) return;
         MergedPoolStore.QuotaDecision dec = mergedPools.evaluateQuotaAction(pool.id, accountId, System.currentTimeMillis());
         String mode = "allow";
         if (MergedPoolStore.QUOTA_ACTION_SILENT_SWITCH_WEEKLY.equals(dec.action)) {
@@ -8162,11 +8250,12 @@ public class MainActivity extends AppCompatActivity {
         if (wv == null || mergedPools == null) return;
         String url = wv.getUrl();
         if (url != null && !url.isEmpty() && !MuseUrlHelper.isMusePage(url)) return;
-        MergedPoolStore.MergedAccountPool pool = mergedPools.findPoolForAccount(accountId);
+        MergedPoolStore.MergedAccountPool pool = mergedPools.findSmartPoolForAccount(accountId);
         if (pool == null) {
             wv.evaluateJavascript(MergedPoolBridgeHelper.buildStopScript(), null);
             return;
         }
+        wv.evaluateJavascript(MergedPoolBridgeHelper.buildEarlyNetworkSpyScript(), null);
         wv.evaluateJavascript(MergedPoolBridgeHelper.buildStartBridgeScript(pool.id, pool.name, accountId), null);
         syncQuotaGuardForWebView(wv, pool, accountId);
         if (!pool.threads.isEmpty()) {
@@ -8176,14 +8265,14 @@ public class MainActivity extends AppCompatActivity {
 
     private void onWebViewPoolUrlChanged(long accountId, String url) {
         if (mergedPools == null || url == null || !MuseUrlHelper.isMusePage(url)) return;
-        MergedPoolStore.MergedAccountPool pool = mergedPools.findPoolForAccount(accountId);
+        MergedPoolStore.MergedAccountPool pool = mergedPools.findSmartPoolForAccount(accountId);
         if (pool == null) return;
         mergedPools.upsertThread(pool.id, accountId, resolveAccountName(accountId), url, null, 0L, null, null, System.currentTimeMillis());
     }
 
     private void onWebViewPoolPageFinished(WebView view, long accountId, String url) {
         if (mergedPools == null || view == null) return;
-        MergedPoolStore.MergedAccountPool pool = mergedPools.findPoolForAccount(accountId);
+        MergedPoolStore.MergedAccountPool pool = mergedPools.findSmartPoolForAccount(accountId);
         if (pool == null) return;
         syncWebViewPoolBridge(view, accountId);
         mergedPools.upsertThread(pool.id, accountId, resolveAccountName(accountId), url, null, 0L, null, null, System.currentTimeMillis());
@@ -8207,14 +8296,13 @@ public class MainActivity extends AppCompatActivity {
         if (mergedPools == null) return;
         if (store.getCurrentId() != accountId && ("NEW_CHAT_REQUEST".equals(ev.type)
                 || "OPEN_THREAD".equals(ev.type) || "PRE_SEND_GUARD".equals(ev.type))) return;
+        MergedPoolStore.MergedAccountPool pool = mergedPools.findSmartPoolForAccount(accountId);
+        if (pool == null) return;
         if ("HANDOFF_SNAPSHOT".equals(ev.type) && !ev.token.isEmpty()) {
             PoolHandoffWaiter waiter = pendingPoolHandoffs.remove(ev.token);
             if (waiter != null) waiter.onSnapshot(ev);
             return;
         }
-        MergedPoolStore.MergedAccountPool pool = mergedPools.findPoolForAccount(accountId);
-        if (pool == null) return;
-
         if ("NEW_CHAT_REQUEST".equals(ev.type)) {
             startMergedPoolNewChat(pool.id);
         } else if ("THREAD_TITLE".equals(ev.type) && !ev.url.isEmpty() && !ev.title.isEmpty()) {
@@ -8468,11 +8556,11 @@ public class MainActivity extends AppCompatActivity {
 
     private void startMergedPoolNewChat(String poolId) {
         if (mergedPools == null) return;
-        cancelPoolNavigation();
         MergedPoolStore.MergedAccountPool prePool = mergedPools.getPool(poolId);
+        if (prePool == null || !prePool.smartMode || !prePool.memberAccountIds.contains(store.getCurrentId())) return;
+        cancelPoolNavigation();
         long now = System.currentTimeMillis();
-        if (prePool != null
-                && MergedPoolStore.areAllWeeklyQuotasExhausted(prePool, now)
+        if (MergedPoolStore.areAllWeeklyQuotasExhausted(prePool, now)
                 && MergedPoolStore.countBalanceAvailableMembers(prePool, now) > 0
                 && !MergedPoolStore.isBalanceApproved(prePool, now)) {
             MergedPoolStore.QuotaDecision dec = mergedPools.evaluateQuotaAction(poolId, store.getCurrentId(), now);
@@ -8521,6 +8609,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void openMergedPoolThread(String poolId, long accountId, String url) {
         if (mergedPools == null) return;
+        MergedPoolStore.MergedAccountPool pool = mergedPools.findSmartPoolForAccount(accountId);
+        if (pool == null || !pool.id.equals(poolId)) return;
         cancelPoolNavigation();
         mergedPools.setActivePoolId(poolId);
         mergedPools.setPoolActiveMember(poolId, accountId);
@@ -8577,7 +8667,7 @@ public class MainActivity extends AppCompatActivity {
     private void performMergedPoolHandoff(String poolId, boolean markFromCooldown, String reason, boolean autoSend, String overrideDraft) {
         if (mergedPools == null || poolHandoffBusy) return;
         MergedPoolStore.MergedAccountPool pool = mergedPools.getPool(poolId);
-        if (pool == null) return;
+        if (pool == null || !pool.smartMode || !pool.memberAccountIds.contains(store.getCurrentId())) return;
         if (pool.memberAccountIds.size() < 2) {
             toast(getString(R.string.toast_pool_no_backup));
             return;
@@ -8709,7 +8799,7 @@ public class MainActivity extends AppCompatActivity {
             final long startedAt = SystemClock.uptimeMillis();
             final Runnable[] watchdog = new Runnable[1];
             watchdog[0] = () -> {
-                if (finished.get()) return;
+                if (finished.get() || !pendingPoolHandoffs.containsKey(streamToken)) return;
                 long nowUp = SystemClock.uptimeMillis();
                 long lastAct = mediaSession != null ? mediaSession.lastActivityAtMs : startedAt;
                 // 活跃超时：只要持续有分片写入就不掐断，连续 12s 无新分片或总耗时达 180s 兜底结束
@@ -8801,6 +8891,7 @@ public class MainActivity extends AppCompatActivity {
                         try {
                             pendingSharedFeedUri = FileProvider.getUriForFile(
                                     MainActivity.this, BuildConfig.APPLICATION_ID + ".fileprovider", primary);
+                            pendingPoolFeedAccount = accountId;
                             pendingSharedFeedExpiresAt = SystemClock.uptimeMillis() + (15L * 60L * 1000L);
                             armed = true;
                         } catch (Exception ex) {
@@ -8893,6 +8984,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showMergedPoolHistoryDialog(MergedPoolStore.MergedAccountPool pool) {
+        if (!pool.smartMode) return;
         if (pool.threads.isEmpty()) {
             toast(getString(R.string.pool_history_empty));
             return;
@@ -8984,7 +9076,7 @@ public class MainActivity extends AppCompatActivity {
         root.addView(input);
 
         TextView hint = new TextView(tc);
-        hint.setText(R.string.pool_pick_members_hint);
+        hint.setText(preselected == null ? R.string.pool_pick_members_hint : R.string.group_edit_hint);
         hint.setTextColor(textMuted);
         hint.setTextSize(11.5f);
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
@@ -9062,10 +9154,13 @@ public class MainActivity extends AppCompatActivity {
                 eligible, null, 2, (name, ids) -> {
                     try {
                         MergedPoolStore.MergedAccountPool created = mergedPools.createPool(name, ids);
+                        // Creating an ordinary group only organizes the sidebar.
+                        if (created.memberAccountIds.contains(store.getCurrentId())) {
+                            mergedPools.setPoolActiveMember(created.id, store.getCurrentId());
+                        }
                         renderAccounts();
                         refreshMergedPoolBar();
                         toast(getString(R.string.toast_pool_created_fmt, created.name));
-                        activateMergedPool(created.id);
                     } catch (Exception ex) {
                         toast(getString(R.string.toast_pool_error_fmt, ex.getMessage()));
                     }
@@ -9094,8 +9189,17 @@ public class MainActivity extends AppCompatActivity {
                         WebView wv = webViews.snapshot().get(remId);
                         if (wv != null) wv.evaluateJavascript(MergedPoolBridgeHelper.buildStopScript(), null);
                     }
-                    if (!res.pool.memberAccountIds.contains(store.getCurrentId()) && !res.pool.memberAccountIds.isEmpty()) {
-                        switchTo(res.pool.activeAccountId, false);
+                    long current = store.getCurrentId();
+                    if (res.removedAccountIds.contains(current)) {
+                        cancelPoolNavigation();
+                        manualMemberId = -1L;
+                        scheduleRailQuotaProbe();
+                    } else if (res.pool.memberAccountIds.contains(current) && !pool.memberAccountIds.contains(current)) {
+                        mergedPools.setPoolActiveMember(pool.id, current);
+                        if (res.pool.smartMode) {
+                            cancelRailQuotaProbe();
+                            syncWebViewPoolBridge(currentWebView, current);
+                        }
                     }
                     renderAccounts();
                     refreshMergedPoolBar();
@@ -9128,6 +9232,11 @@ public class MainActivity extends AppCompatActivity {
                 .setTitle(R.string.pool_dissolve_title)
                 .setMessage(getString(R.string.pool_dissolve_confirm_fmt, pool.name))
                 .setPositiveButton(R.string.pool_btn_dissolve, (d, w) -> {
+                    if (pool.memberAccountIds.contains(store.getCurrentId())) {
+                        cancelPoolNavigation();
+                        manualMemberId = -1L;
+                        scheduleRailQuotaProbe();
+                    }
                     for (Long id : pool.memberAccountIds) {
                         WebView wv = webViews.snapshot().get(id);
                         if (wv != null) wv.evaluateJavascript(MergedPoolBridgeHelper.buildStopScript(), null);

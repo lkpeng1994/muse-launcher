@@ -355,7 +355,13 @@
     <string name="toast_wf_error_fmt">工作流操作失败：%s</string>
 
     <!-- 合并虚拟账号池 -->
-    <string name="btn_merge_accounts">合并账号</string>
+    <string name="group_edit_hint">勾选要保留或加入的账号，至少保留一个成员。</string>
+    <string name="group_normal">普通分组</string>
+    <string name="group_smart">智能号池</string>
+    <string name="group_use_normal">切换为普通分组</string>
+    <string name="group_use_smart">切换为智能号池</string>
+    <string name="group_smart_description">仅对本组生效。新建跨号对话时会优先选择周额度充足的账号。组内将汇总聊天记录，换号续聊时可能把近期对话和附件发送到另一个账号。可随时切回普通分组，成员不变。</string>
+    <string name="btn_merge_accounts">新建分组</string>
     <string name="pool_sub_line_fmt">当前：%1$s · 🟢 %2$d/%3$d</string>
     <string name="pool_sub_line_cool_fmt">当前：%1$s · 🟢 %2$d/%3$d · 🔴 %4$d 冷却</string>
     <string name="pool_bar_active_fmt">%1$s · %2$d/%3$d</string>
@@ -369,14 +375,14 @@
     <string name="pool_quota_banner_fmt">「%1$s」额度受限：%2$s</string>
     <string name="pool_quota_banner_action">切换至 %s</string>
     <string name="toast_pool_auto_handoff_fmt">已自动切至「%s」继续发送</string>
-    <string name="pool_dialog_create_title">合并多个账号为统一对话窗</string>
-    <string name="pool_dialog_edit_title">编辑合并组成员</string>
-    <string name="pool_name_hint">合并组名称</string>
-    <string name="pool_name_default">联合工作组</string>
-    <string name="pool_pick_members_hint">勾选至少 2 个账号组成工作组。左侧默认展开所有成员，点击账号菜单中的分组箭头可收起或展开。</string>
-    <string name="pool_edit_remove_warn_fmt">⚠️ 即将移出 %1$d 个账号（涉及 %2$d 条关联历史记录）。\n移出成员可能导致额度分配波动或部分旧对话回到独立账号中，确定继续吗？</string>
-    <string name="pool_dissolve_title">解散合并组</string>
-    <string name="pool_dissolve_confirm_fmt">确定解散「%s」吗？\n被合并的子账号将恢复独立显示（不会删除任何账号或聊天数据）。</string>
+    <string name="pool_dialog_create_title">新建普通分组</string>
+    <string name="pool_dialog_edit_title">编辑分组成员</string>
+    <string name="pool_name_hint">分组名称</string>
+    <string name="pool_name_default">我的分组</string>
+    <string name="pool_pick_members_hint">新分组默认手动切号，各账号独立聊天。可在分组菜单中切换为智能号池。</string>
+    <string name="pool_edit_remove_warn_fmt">即将移出 %1$d 个账号，涉及 %2$d 条跨号历史。原账号和聊天仍会保留，确定移出吗？</string>
+    <string name="pool_dissolve_title">解散分组</string>
+    <string name="pool_dissolve_confirm_fmt">确定解散「%s」吗？\n组内账号将恢复独立显示（不会删除任何账号或聊天数据）。</string>
     <string name="pool_history_title_fmt">%s · 跨号历史</string>
     <string name="pool_history_empty">暂无已同步的跨号历史，在任意子号发起对话后会自动汇总到这里。</string>
     <string name="pool_member_active">当前</string>
@@ -385,11 +391,11 @@
     <string name="pool_member_uses_fmt">用 %d 次</string>
     <string name="pool_btn_clear_cool">解冷</string>
     <string name="pool_btn_edit_members">编辑成员</string>
-    <string name="pool_btn_dissolve">解散合并</string>
-    <string name="toast_pool_need_two">请至少勾选 2 个未加入其他组的账号才能合并</string>
-    <string name="toast_pool_created_fmt">已合并为「%s」</string>
-    <string name="toast_pool_updated_fmt">已更新合并组「%s」成员</string>
-    <string name="toast_pool_dissolved_fmt">已解散合并组「%s」，子账号已恢复独立显示</string>
+    <string name="pool_btn_dissolve">解散分组</string>
+    <string name="toast_pool_need_two">请至少选择 2 个尚未分组的账号</string>
+    <string name="toast_pool_created_fmt">已创建普通分组「%s」</string>
+    <string name="toast_pool_updated_fmt">已更新「%s」的成员</string>
+    <string name="toast_pool_dissolved_fmt">已解散「%s」，成员已恢复独立显示</string>
     <string name="toast_pool_new_chat_fmt">已自动分配至最空闲子号：%s</string>
     <string name="toast_pool_new_chat_all_cool_fmt">全员冷却中，暂分配给最早解冷子号：%s</string>
     <string name="toast_pool_handoff_started">正在准备接续对话…</string>
@@ -434,7 +440,7 @@
     <string name="pool_menu_history">跨号历史记录</string>
     <string name="pool_menu_auto_fmt">自动无感切号：%s</string>
     <string name="pool_menu_sticky_fmt">重度媒体防切：%s</string>
-    <string name="pool_menu_config">工作组配置</string>
+    <string name="pool_menu_config">分组设置</string>
     <string name="pool_sub_weekly_fmt">%1$s · 周额%2$d%%</string>
     <string name="pool_sub_balance_fmt">%1$s · 余额模式</string>
     <string name="pool_sub_cool_short_fmt">%1$s · %2$d号冷却</string>

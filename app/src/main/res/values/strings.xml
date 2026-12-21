@@ -355,7 +355,13 @@
     <string name="toast_wf_error_fmt">Workflow error: %s</string>
 
     <!-- Merged Account Pool -->
-    <string name="btn_merge_accounts">Merge Pool</string>
+    <string name="group_edit_hint">Select accounts to keep or add. Keep at least one member.</string>
+    <string name="group_normal">Normal group</string>
+    <string name="group_smart">Smart Pool</string>
+    <string name="group_use_normal">Switch to normal group</string>
+    <string name="group_use_smart">Switch to Smart Pool</string>
+    <string name="group_smart_description">Only this group will change. New pool chats favor accounts with more weekly quota. History is combined, and handoffs may send recent messages and attachments to another account. Switch back anytime without changing members.</string>
+    <string name="btn_merge_accounts">New group</string>
     <string name="pool_sub_line_fmt">Active: %1$s · 🟢 %2$d/%3$d</string>
     <string name="pool_sub_line_cool_fmt">Active: %1$s · 🟢 %2$d/%3$d · 🔴 %4$d cool</string>
     <string name="pool_bar_active_fmt">%1$s · %2$d/%3$d</string>
@@ -369,13 +375,13 @@
     <string name="pool_quota_banner_fmt">\"%1$s\" quota limit: %2$s</string>
     <string name="pool_quota_banner_action">Continue → %s</string>
     <string name="toast_pool_auto_handoff_fmt">Auto-switched to \"%s\" and continued</string>
-    <string name="pool_dialog_create_title">Merge Accounts</string>
-    <string name="pool_dialog_edit_title">Edit Merged Pool</string>
-    <string name="pool_name_hint">Merged pool name</string>
-    <string name="pool_name_default">Unified Pool</string>
-    <string name="pool_pick_members_hint">Select at least 2 accounts to form a group. Members appear in the sidebar by default. Tap the group arrow in the account menu to collapse or expand them.</string>
-    <string name="pool_edit_remove_warn_fmt">⚠️ Removing %1$d account(s) (%2$d linked thread(s)) may affect quota rotation and move old threads back to standalone accounts. Continue?</string>
-    <string name="pool_dissolve_title">Dissolve Merged Pool</string>
+    <string name="pool_dialog_create_title">Create a group</string>
+    <string name="pool_dialog_edit_title">Edit group members</string>
+    <string name="pool_name_hint">Group name</string>
+    <string name="pool_name_default">My group</string>
+    <string name="pool_pick_members_hint">New groups use manual switching and separate chats. Switch to Smart Pool from the group menu.</string>
+    <string name="pool_edit_remove_warn_fmt">Remove %1$d accounts with %2$d linked chats? The original accounts and chats will be kept.</string>
+    <string name="pool_dissolve_title">Dissolve group</string>
     <string name="pool_dissolve_confirm_fmt">Dissolve \"%s\"?\nAll member accounts will return to the sidebar (no account data or chats are deleted).</string>
     <string name="pool_history_title_fmt">%s · Merged History</string>
     <string name="pool_history_empty">No synced threads yet. Chats under any member appear here automatically.</string>
@@ -385,11 +391,11 @@
     <string name="pool_member_uses_fmt">%d uses</string>
     <string name="pool_btn_clear_cool">Uncool</string>
     <string name="pool_btn_edit_members">Edit Members</string>
-    <string name="pool_btn_dissolve">Dissolve</string>
-    <string name="toast_pool_need_two">Select at least 2 unpooled accounts to merge</string>
-    <string name="toast_pool_created_fmt">Merged into \"%s\"</string>
-    <string name="toast_pool_updated_fmt">Updated merged pool \"%s\"</string>
-    <string name="toast_pool_dissolved_fmt">Dissolved \"%s\"; accounts restored</string>
+    <string name="pool_btn_dissolve">Dissolve group</string>
+    <string name="toast_pool_need_two">Select at least 2 ungrouped accounts</string>
+    <string name="toast_pool_created_fmt">Created group “%s”</string>
+    <string name="toast_pool_updated_fmt">Updated members of “%s”</string>
+    <string name="toast_pool_dissolved_fmt">Dissolved “%s” and restored individual accounts</string>
     <string name="toast_pool_new_chat_fmt">Auto-routed new chat to: %s</string>
     <string name="toast_pool_new_chat_all_cool_fmt">All members cooling; routed to earliest: %s</string>
     <string name="toast_pool_handoff_started">Preparing seamless handoff…</string>
@@ -434,7 +440,7 @@
     <string name="pool_menu_history">Pooled history</string>
     <string name="pool_menu_auto_fmt">Auto-switch: %s</string>
     <string name="pool_menu_sticky_fmt">Media sticky: %s</string>
-    <string name="pool_menu_config">Pool settings</string>
+    <string name="pool_menu_config">Group settings</string>
     <string name="pool_sub_weekly_fmt">%1$s · Weekly %2$d%%</string>
     <string name="pool_sub_balance_fmt">%1$s · Balance</string>
     <string name="pool_sub_cool_short_fmt">%1$s · %2$d cool</string>

@@ -2,6 +2,7 @@ package com.seekstars.muselauncher;
 
 import android.content.Context;
 import android.content.Intent;
+import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -29,6 +30,57 @@ public class PoolSelectionRuntimeTest {
         checkSelection(false);
     }
 
+    @Test public void switchingBackDisablesPendingRoutingAndKeepsThePage() throws Exception {
+        Assume.assumeTrue(AndroidTestSupport.onMain(() ->
+                WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)));
+        Context context = AndroidTestSupport.targetContext();
+        AccountsStore seed = new AccountsStore(context);
+        long original = seed.getCurrentId();
+        Account first = seed.addDefault(), second = seed.addDefault();
+        seed.setCurrent(first.id);
+        File root = new File(context.getFilesDir(), "merged_pools");
+        String id = new MergedPoolStore(root).createPool("模式", Arrays.asList(first.id, second.id)).id;
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(
+                new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN))) {
+            scenario.onActivity(activity -> {
+                View bar = activity.findViewById(R.id.mergedPoolBar);
+                ViewGroup pages = activity.findViewById(R.id.webContainer);
+                View originalPage = pages.getChildAt(pages.getChildCount() - 1);
+                assertEquals(View.GONE, bar.getVisibility());
+                try {
+                    Class<?>[] signature = {String.class, boolean.class};
+                    AndroidTestSupport.invoke(activity, "setGroupMode", signature, id, true);
+                    assertEquals(View.VISIBLE, bar.getVisibility());
+                    AndroidTestSupport.invoke(activity, "schedulePoolReveal",
+                            new Class<?>[]{long.class, String.class}, second.id, null);
+                    AndroidTestSupport.invoke(activity, "setGroupMode", signature, id, false);
+                    assertEquals(View.GONE, bar.getVisibility());
+                    assertSame(originalPage, pages.getChildAt(pages.getChildCount() - 1));
+                    MergedPoolBridgeHelper.ParsedPoolEvent event = new MergedPoolBridgeHelper.ParsedPoolEvent();
+                    event.type = "THREAD_TITLE";
+                    event.url = "https://muse.ai/thread/late";
+                    event.title = "stale";
+                    AndroidTestSupport.invoke(activity, "handlePoolBridgeEvent",
+                            new Class<?>[]{long.class, MergedPoolBridgeHelper.ParsedPoolEvent.class}, first.id, event);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            });
+            Thread.sleep(4100);
+            assertEquals(first.id, new AccountsStore(context).getCurrentId());
+            MergedPoolStore.MergedAccountPool group = new MergedPoolStore(root).getPool(id);
+            assertFalse(group.smartMode);
+            assertEquals(Arrays.asList(first.id, second.id), group.memberAccountIds);
+            for (MergedPoolStore.MergedPoolThread entry : group.threads) assertNotEquals("stale", entry.title);
+        } finally {
+            new MergedPoolStore(root).deletePool(id);
+            AccountsStore cleanup = new AccountsStore(context);
+            cleanup.remove(first.id);
+            cleanup.remove(second.id);
+            if (original >= 0) cleanup.setCurrent(original);
+        }
+    }
+
     private void checkSelection(boolean ready) throws Exception {
         Assume.assumeTrue(AndroidTestSupport.onMain(() ->
                 WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)));
@@ -41,7 +93,9 @@ public class PoolSelectionRuntimeTest {
         seed.setCurrent(first.id);
         seed.save();
         File root = new File(context.getFilesDir(), "merged_pools");
-        String pool = new MergedPoolStore(root).createPool("回归", Arrays.asList(first.id, second.id)).id;
+        MergedPoolStore pools = new MergedPoolStore(root);
+        String pool = pools.createPool("回归", Arrays.asList(first.id, second.id)).id;
+        pools.setSmartMode(pool, true);
         Account chosen = ready ? first : other;
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(
                 new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN))) {
