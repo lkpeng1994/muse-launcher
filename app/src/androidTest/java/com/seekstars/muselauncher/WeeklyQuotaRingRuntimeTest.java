@@ -13,7 +13,7 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class WeeklyQuotaRingRuntimeTest {
-    @Test public void poolRailUsesActiveMemberAndDropsExpiredNumber() throws Exception {
+    @Test public void poolRailShowsOnlyActiveMemberRingAndAnnouncesExpiry() throws Exception {
         AndroidTestSupport.onMain(() -> {
             Context c = AndroidTestSupport.targetContext();
             WeeklyQuotaCache cache = new WeeklyQuotaCache(new SharedPreferencesStore(c, "rail_pool_test"));
@@ -28,9 +28,12 @@ public class WeeklyQuotaRingRuntimeTest {
             stats.weeklyResetAtMs = stats.quotaCheckedAtMs + 60_000;
             pool.memberStats.put("42", stats);
             FrameLayout row = new FrameLayout(c);
-            RailAccountQuota quota = new RailAccountQuota(c, row, account, pool);
+            RailAccountQuota quota = new RailAccountQuota(c, row, account, pool,
+                    new FrameLayout.LayoutParams(48, 48));
             assertEquals(stats.weeklyResetAtMs, quota.refresh(cache, stats.quotaCheckedAtMs).expiresAt);
-            assertTrue(ShortcutLifecycleTest.hasText(row, "85"));
+            assertEquals(1, row.getChildCount());
+            assertTrue(row.getChildAt(0) instanceof WeeklyQuotaRing);
+            assertEquals(c.getString(R.string.rail_quota_remaining, "Pool · M2", 85), row.getContentDescription());
             quota.refresh(cache, stats.weeklyResetAtMs);
             assertFalse(ShortcutLifecycleTest.hasText(row, "85"));
             assertEquals(c.getString(R.string.rail_quota_unknown, "Pool · M2"), row.getContentDescription());

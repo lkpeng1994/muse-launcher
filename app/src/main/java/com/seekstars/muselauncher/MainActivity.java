@@ -4628,12 +4628,23 @@ public class MainActivity extends AppCompatActivity {
 
     private View makeRailAvatar(Context tc, Account a, MergedPoolStore.MergedAccountPool pool) {
         boolean active = a.id == store.getCurrentId();
+        boolean member = pool != null;
 
         FrameLayout row = new FrameLayout(this);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-        rlp.topMargin = dp(2);
-        rlp.bottomMargin = dp(2);
+        if (member) {
+            // 连续的引导线标出同组成员，整行仍可点击。
+            View guide = new View(tc);
+            guide.setBackgroundColor(tc.getColor(R.color.rail_add_stroke));
+            FrameLayout.LayoutParams guideLp = new FrameLayout.LayoutParams(
+                    dp(1), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START);
+            guideLp.setMarginStart(dp(9));
+            row.addView(guide, guideLp);
+        } else {
+            rlp.topMargin = dp(2);
+            rlp.bottomMargin = dp(2);
+        }
         row.setLayoutParams(rlp);
 
         // 左侧边缘高对比选中指示条（类似 Discord / Slack，收缩态一眼辨认当前会话）
@@ -4647,26 +4658,30 @@ public class MainActivity extends AppCompatActivity {
             row.addView(bar, blp);
         }
 
-        // 外框 44dp + 内头像 36dp，留出完整 2dp 蓝环 + 2dp 呼吸间距，不再被头像本体遮挡
+        // 头像四周各留 4dp 放额度圈，成员头像向内缩进。
+        int inner = dp(member ? 26 : 36);
+        int outer = inner + dp(8);
+        FrameLayout.LayoutParams avatarLp = new FrameLayout.LayoutParams(outer, outer, Gravity.CENTER);
+        if (member) avatarLp.setMarginStart(dp(5));
         FrameLayout wrap = new FrameLayout(this);
         wrap.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_rail_btn));
-        row.addView(wrap, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
+        row.addView(wrap, avatarLp);
 
-        View tile = makeTile(tc, a, dp(36), 19f);
+        View tile = makeTile(tc, a, inner, member ? 14f : 19f);
         if (!active) {
             tile.setAlpha(darkTheme ? 0.68f : 0.82f);
         }
-        wrap.addView(tile, new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER));
+        wrap.addView(tile, new FrameLayout.LayoutParams(inner, inner, Gravity.CENTER));
 
         View dot = new View(this);
         dot.setBackground(ContextCompat.getDrawable(tc,
                 a.logged ? R.drawable.bg_dot_on : R.drawable.bg_dot_off));
-        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(11), dp(11),
-                Gravity.BOTTOM | Gravity.END);
-        dlp.rightMargin = dp(2);
-        dlp.bottomMargin = dp(2);
+        int dotSize = dp(member ? 9 : 11);
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dotSize, dotSize, Gravity.BOTTOM | Gravity.END);
+        dlp.setMarginEnd(dp(member ? 1 : 2));
+        dlp.bottomMargin = dp(member ? 1 : 2);
         wrap.addView(dot, dlp);
-        railQuotaRows.add(new RailAccountQuota(tc, row, a, pool));
+        railQuotaRows.add(new RailAccountQuota(tc, row, a, pool, new FrameLayout.LayoutParams(avatarLp)));
 
         row.setOnClickListener(v -> {
             // 网页内登录可能没有整页跳转。再点当前头像时允许手动重新识别。
@@ -7524,15 +7539,15 @@ public class MainActivity extends AppCompatActivity {
 
         FrameLayout wrap = new FrameLayout(tc);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-        lp.topMargin = dp(2);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        lp.topMargin = dp(6);
         lp.bottomMargin = dp(2);
         wrap.setLayoutParams(lp);
 
-        View tile = AvatarTile.createForPool(tc, dp(36), 17f, pool, activeMember);
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER);
-        tile.setLayoutParams(tlp);
-        wrap.addView(tile);
+        int inner = dp(40);
+        int outer = inner + dp(8);
+        View tile = AvatarTile.createForPool(tc, inner, 22f, pool, activeMember);
+        wrap.addView(tile, new FrameLayout.LayoutParams(inner, inner, Gravity.CENTER));
 
         if (isActive && !expanded) {
             View bar = new View(tc);
@@ -7554,7 +7569,8 @@ public class MainActivity extends AppCompatActivity {
         badgeLp.rightMargin = dp(2);
         wrap.addView(badge, badgeLp);
 
-        railQuotaRows.add(new RailAccountQuota(tc, wrap, activeMember, pool));
+        railQuotaRows.add(new RailAccountQuota(tc, wrap, activeMember, pool,
+                new FrameLayout.LayoutParams(outer, outer, Gravity.CENTER)));
 
         wrap.setOnClickListener(v -> activateMergedPool(pool.id));
         wrap.setOnLongClickListener(v -> {

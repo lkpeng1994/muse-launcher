@@ -183,6 +183,10 @@ public class ShortcutLifecycleTest {
                 assertTrue("Group members should follow the group tile", i >= 2 && i < rail.getChildCount());
                 assertTrue(hasText(rail.getChildAt(i - 2), "×2"));
                 assertTrue(hasText(rail.getChildAt(i - 1), first.avatar));
+                WeeklyQuotaRing groupRing = railRing(rail.getChildAt(i - 2));
+                WeeklyQuotaRing memberRing = railRing(rail.getChildAt(i));
+                assertTrue(groupRing.getLayoutParams().width > memberRing.getLayoutParams().width);
+                assertTrue(((ViewGroup.MarginLayoutParams) memberRing.getLayoutParams()).getMarginStart() > 0);
                 rail.getChildAt(i).performClick();
                 assertEquals(second.id, new AccountsStore(context).getCurrentId());
                 invoke(a, "togglePoolExpanded", new Class<?>[]{String.class}, poolId);
@@ -201,7 +205,7 @@ public class ShortcutLifecycleTest {
     }
 
     @Test
-    public void railShowsEachCachedBalanceAndOnlyCurrentBalanceInChat() throws Exception {
+    public void railUsesRingsAndOnlyChatShowsCurrentBalanceDigits() throws Exception {
         java.lang.reflect.Field accounts = MainActivity.class.getDeclaredField("store");
         accounts.setAccessible(true);
         WeeklyQuotaCache cache = new WeeklyQuotaCache(new SharedPreferencesStore(context, "drawer_weekly_quota"));
@@ -240,7 +244,7 @@ public class ShortcutLifecycleTest {
 
                 one.logged = false;
                 invoke(a, "refreshRailQuota", new Class<?>[0]);
-                assertFalse(hasText(rail, "100"));
+                assertRailQuota(rail, one, WeeklyQuotaRing.UNKNOWN);
                 assertRailQuota(rail, two, 0);
             });
         } finally {
@@ -250,15 +254,26 @@ public class ShortcutLifecycleTest {
     }
 
     private void assertRailQuota(ViewGroup rail, Account account, int remaining) {
-        String description = context.getString(R.string.rail_quota_remaining, account.name, remaining);
+        String description = remaining == WeeklyQuotaRing.UNKNOWN
+                ? context.getString(R.string.rail_quota_unknown, account.name)
+                : context.getString(R.string.rail_quota_remaining, account.name, remaining);
         for (int i = 0; i < rail.getChildCount(); i++) {
             View row = rail.getChildAt(i);
             if (description.equals(row.getContentDescription())) {
-                assertTrue(hasText(row, Integer.toString(remaining)));
+                assertEquals(View.VISIBLE, railRing(row).getVisibility());
+                assertFalse(hasText(row, Integer.toString(remaining)));
                 return;
             }
         }
         throw new AssertionError(description);
+    }
+
+    private WeeklyQuotaRing railRing(View row) {
+        ViewGroup group = (ViewGroup) row;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            if (group.getChildAt(i) instanceof WeeklyQuotaRing) return (WeeklyQuotaRing) group.getChildAt(i);
+        }
+        throw new AssertionError("Missing quota ring");
     }
 
     @Test
