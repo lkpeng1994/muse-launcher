@@ -38,6 +38,7 @@ public final class MergedPoolBridgeHelper {
     public static final class ParsedPoolEvent {
         public String type = "";
         public String detail = "";
+        public boolean sendFailure;
         public String token = "";
         public String title = "";
         public String threadId = "";
@@ -222,7 +223,7 @@ public final class MergedPoolBridgeHelper {
                 + "var prevHeader=(window.__musePoolBridge&&window.__musePoolBridge._mergedHeader)||'';"
                 + "var prevGuard=(window.__musePoolBridge&&window.__musePoolBridge._quotaGuard)||'allow';"
                 + "if(window.__musePoolBridge&&window.__musePoolBridge.stop){try{window.__musePoolBridge.stop();}catch(e){}}"
-                + "var active=true,paused=false,lastQuotaAt=0,lastProbeAt=0,lastTurnProbeAt=0,probeInFlight=false,lastTitleSig='',lastHistorySig='',lastMissingPath='',pollTimer=null,quotaTimer=null,domObserver=null,origFetch=null,closeDrawerOnResume=false,autoOpenTimer=null;"
+                + "var active=true,paused=false,lastQuotaAt=0,lastSendAt=0,lastProbeAt=0,lastTurnProbeAt=0,probeInFlight=false,lastTitleSig='',lastHistorySig='',lastMissingPath='',pollTimer=null,quotaTimer=null,domObserver=null,origFetch=null,closeDrawerOnResume=false,autoOpenTimer=null;"
                 + "var mergedItems=prevItems,mergedHeader=prevHeader,quotaGuard=prevGuard,bypassGuardOnce=false;"
                 + "var DEFAULT_SUB_ACT='" + DEFAULT_SUBSCRIPTION_ACTION_ID + "';"
                 + "var RE_NEW_CHAT=/(新旁聊|发起旁聊|new\\s*side\\s*chat|new\\s*chat|new\\s*thread|新建对话|新对话)/i;"
@@ -236,17 +237,23 @@ public final class MergedPoolBridgeHelper {
                 + "  try{if(window.MusePool&&typeof window.MusePool.onPoolEvent==='function'){window.MusePool.onPoolEvent(raw);return;}}catch(e){}"
                 + "  try{if(window.chrome&&window.chrome.webview&&typeof window.chrome.webview.postMessage==='function'){window.chrome.webview.postMessage(raw);}}catch(e){}"
                 + "}"
-                + "function emitQuota(detail){var now=Date.now();if(now-lastQuotaAt<10000)return;lastQuotaAt=now;emit({type:'QUOTA_DETECTED',detail:String(detail||'').slice(0,180)});setTimeout(function(){probeQuota(true);},350);}"
+                + "function emitQuota(detail,live){"
+                + "  var now=Date.now(),failed=!!live&&!paused&&lastSendAt>0&&now-lastSendAt<15000;"
+                + "  if(!failed&&now-lastQuotaAt<10000)return;if(failed)lastSendAt=0;"
+                + "  lastQuotaAt=now;emit({type:'QUOTA_DETECTED',sendFailure:failed,detail:String(detail||'').slice(0,180)});"
+                + "  setTimeout(function(){probeQuota(true);},350);"
+                + "}"
                 + "function readComposerDraft(){try{var boxes=document.querySelectorAll('textarea,[contenteditable=\"true\"][role=\"textbox\"],[contenteditable=\"true\"]');for(var b=boxes.length-1;b>=0;b--){var r=boxes[b].getBoundingClientRect();if(r&&r.width>10&&r.height>10){return ((boxes[b].tagName==='TEXTAREA'?boxes[b].value:boxes[b].textContent)||'').trim();}}}catch(e){}return '';}"
                 + "function isSendBtn(b){if(!b)return false;var aria=(b.getAttribute('aria-label')||'').trim();var sig=[aria,b.getAttribute('title'),b.getAttribute('data-testid'),b.innerText].join(' ').trim();if(/(语音|附加|返回|停止|voice|attach|back|upload|mic|stop)/i.test(sig))return false;return /^(发送|提交|send|submit)$/i.test(aria)||/(发送消息|发送提示|\\bsend\\b)/i.test(sig);}"
                 + "function triggerSendNow(){try{var btns=Array.prototype.slice.call(document.querySelectorAll('button,[role=\"button\"],input[type=\"submit\"]'));for(var j=btns.length-1;j>=0;j--){var b=btns[j];var r=b.getBoundingClientRect();if(!r||r.width<10||r.height<10)continue;if(isSendBtn(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true'){bypassGuardOnce=true;b.click();setTimeout(function(){bypassGuardOnce=false;},600);return true;}}}catch(e){}return false;}"
                 + subscriptionProbeFunctions()
                 + "function onKeyDownCapture(e){"
-                + "  if(!active||bypassGuardOnce||quotaGuard==='allow'||!e)return;"
+                + "  if(!active||!e)return;"
                 + "  if(e.isComposing||e.key!=='Enter'||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey)return;"
                 + "  var t=e.target;if(!t||!(t.tagName==='TEXTAREA'||t.isContentEditable||(t.closest&&t.closest('[contenteditable=\"true\"]'))))return;"
                 + "  var draft=readComposerDraft();"
                 + "  if(!draft)return;"
+                + "  if(bypassGuardOnce||quotaGuard==='allow'){lastSendAt=Date.now();return;}"
                 + "  e.preventDefault();e.stopImmediatePropagation();"
                 + "  emit({type:'PRE_SEND_GUARD',detail:quotaGuard,userDraft:draft,url:location.href});"
                 + "}"
@@ -336,6 +343,7 @@ public final class MergedPoolBridgeHelper {
                 + "  if(!active||!e||!e.target)return;"
                 + "  if(e.target.closest&&e.target.closest('#__muse_merged_history__,#__muse_stitched_history__,#__muse_draft_switcher__,nav[aria-label=\"主导航\"]'))return;"
                 + "  var el=e.target.closest?e.target.closest('button,a,[role=\"button\"]'):null;if(!el)return;"
+                + "  if(isSendBtn(el)&&(bypassGuardOnce||quotaGuard==='allow'))lastSendAt=Date.now();"
                 + "  if(!bypassGuardOnce&&quotaGuard!=='allow'&&isSendBtn(el)){"
                 + "    var draft=readComposerDraft();"
                 + "    var hasAttach=!!document.querySelector('button[aria-label*=\"移除\"],button[aria-label*=\"Remove\"]');"
@@ -482,13 +490,13 @@ public final class MergedPoolBridgeHelper {
                 + "document.addEventListener('click',onClickCapture,true);"
                 + "document.addEventListener('keydown',onKeyDownCapture,true);"
                 + "document.addEventListener('visibilitychange',onVis);"
-                + "try{if(typeof window.fetch==='function'&&!window.fetch.__musePoolWrapped){origFetch=window.fetch;var wrapped=function(){var args=arguments;return origFetch.apply(this,args).then(function(resp){try{if(active&&resp){if(resp.status===429||resp.status===402){emitQuota('HTTP '+resp.status);}else if(resp.ok){var ct=(resp.headers&&resp.headers.get&&resp.headers.get('content-type'))||'';if(ct.indexOf('text/x-component')!==-1){resp.clone().text().then(function(tx){if(tx&&tx.indexOf('\"subscription\"')!==-1)parseAndEmitSubscriptionText(tx);}).catch(function(){});}}}}catch(e){}return resp;});};wrapped.__musePoolWrapped=true;window.fetch=wrapped;}}catch(e){}"
+                + "try{if(typeof window.fetch==='function'&&!window.fetch.__musePoolWrapped){origFetch=window.fetch;var wrapped=function(){var args=arguments,sendAt=lastSendAt;return origFetch.apply(this,args).then(function(resp){try{if(active&&resp){if(resp.status===429||resp.status===402){emitQuota('HTTP '+resp.status,resp.status===402&&sendAt===lastSendAt);}else if(resp.ok){var ct=(resp.headers&&resp.headers.get&&resp.headers.get('content-type'))||'';if(ct.indexOf('text/x-component')!==-1){resp.clone().text().then(function(tx){if(tx&&tx.indexOf('\"subscription\"')!==-1)parseAndEmitSubscriptionText(tx);}).catch(function(){});}}}}catch(e){}return resp;});};wrapped.__musePoolWrapped=true;window.fetch=wrapped;}}catch(e){}"
                 + "try{domObserver=new MutationObserver(function(muts){if(!active||paused||document.hidden)return;var needDrawer=false,sawAsst=false,needHeader=false;for(var i=0;i<muts.length;i++){var added=muts[i].addedNodes;for(var j=0;j<added.length;j++){var n=added[j];checkNodeForQuota(n);if(n&&n.nodeType===1){if((n.getAttribute&&n.getAttribute('data-testid')==='hatch-chat-search-toolbar')||(n.querySelector&&n.querySelector('[data-testid=\"hatch-chat-search-toolbar\"]'))){needDrawer=true;}if((n.getAttribute&&(n.getAttribute('data-testid')==='hatch-chat-leading-controls'||n.getAttribute('data-testid')==='hatch-chat-switcher-trigger'))||(n.querySelector&&n.querySelector('[data-testid=\"hatch-chat-leading-controls\"],[data-testid=\"hatch-chat-switcher-trigger\"]'))){needHeader=true;}if((n.getAttribute&&n.getAttribute('data-message-role')==='assistant')||(n.querySelector&&n.querySelector('[data-message-role=\"assistant\"]'))){sawAsst=true;}}}}if(needHeader)setTimeout(ensureSideChatSwitcher,40);if(needDrawer)setTimeout(renderMergedHistoryInsideDrawer,60);if(sawAsst&&Date.now()-lastTurnProbeAt>12000){lastTurnProbeAt=Date.now();setTimeout(function(){probeQuota(true);},2600);}});if(document.body)domObserver.observe(document.body,{childList:true,subtree:true});}catch(e){}"
                 + "pollTimer=setInterval(scrapeHistory,6000);quotaTimer=setInterval(function(){probeQuota(false);},90000);setTimeout(ensureSideChatSwitcher,180);setTimeout(scrapeHistory,900);setTimeout(function(){probeQuota(true);},1200);"
                 + "window.__musePoolBridge={version:VER,poolId:POOL_ID,poolName:POOL_NAME,accountId:ACCT_ID,_mergedItems:mergedItems,_mergedHeader:mergedHeader,_quotaGuard:quotaGuard,emit:emit,scrapeHistory:scrapeHistory,probeQuota:probeQuota,triggerSendNow:triggerSendNow,"
-                + "onQuotaSignal:function(sig){if(active)emitQuota(sig||'ws:out_of_credits');},"
+                + "onQuotaSignal:function(sig){if(active)emitQuota(sig||'ws:out_of_credits',/^ws:(out_of_credits|quota_exceeded|insufficient_credits)$/i.test(sig));},"
                 + "setQuotaGuard:function(mode){quotaGuard=(mode&&typeof mode==='string')?mode:'allow';this._quotaGuard=quotaGuard;},"
-                + "setPaused:function(p){paused=!!p;if(paused){closeNativeDrawerIfOpen();}else if(!document.hidden){if(closeDrawerOnResume){closeDrawerOnResume=false;closeNativeDrawerIfOpen();}setTimeout(ensureSideChatSwitcher,80);setTimeout(scrapeHistory,120);setTimeout(function(){probeQuota(false);},350);}},"
+                + "setPaused:function(p){paused=!!p;if(paused){lastSendAt=0;closeNativeDrawerIfOpen();}else if(!document.hidden){if(closeDrawerOnResume){closeDrawerOnResume=false;closeNativeDrawerIfOpen();}setTimeout(ensureSideChatSwitcher,80);setTimeout(scrapeHistory,120);setTimeout(function(){probeQuota(false);},350);}},"
                 + "setMergedThreads:function(items,header){mergedItems=items||[];mergedHeader=header||'';this._mergedItems=mergedItems;this._mergedHeader=mergedHeader;renderMergedHistoryInsideDrawer();},"
                 + "stop:function(){active=false;document.removeEventListener('click',onClickCapture,true);document.removeEventListener('keydown',onKeyDownCapture,true);document.removeEventListener('visibilitychange',onVis);if(pollTimer){clearInterval(pollTimer);pollTimer=null;}if(quotaTimer){clearInterval(quotaTimer);quotaTimer=null;}if(autoOpenTimer){clearInterval(autoOpenTimer);autoOpenTimer=null;}if(domObserver){try{domObserver.disconnect();}catch(e){}domObserver=null;}try{var mh=document.getElementById('__muse_merged_history__');if(mh&&mh.parentNode)mh.parentNode.removeChild(mh);var db=document.getElementById('__muse_draft_switcher__');if(db&&db.parentNode)db.parentNode.removeChild(db);}catch(e){}}};"
                 + "if(window.__musePendingQuotaSignal&&(Date.now()-window.__musePendingQuotaSignal.at)<15000){var ps=window.__musePendingQuotaSignal.sig;window.__musePendingQuotaSignal=null;emitQuota(ps);}"
@@ -803,12 +811,15 @@ public final class MergedPoolBridgeHelper {
                 + "function notifyReveal(){if(REVEAL){try{if(window.MusePool&&typeof window.MusePool.onHandoffRevealReady==='function')window.MusePool.onHandoffRevealReady(REVEAL);}catch(x){}}}"
                 + "function isHydrated(el){try{return Object.keys(el).some(function(k){return k.indexOf('__reactProps')===0||k.indexOf('__reactFiber')===0;});}catch(e){return true;}}"
                 + "function isSendBtn(b){var aria=(b.getAttribute('aria-label')||'').trim();var sig=[aria,b.getAttribute('title'),b.getAttribute('data-testid'),b.innerText].join(' ').trim();if(/(语音|附加|返回|voice|attach|back|upload|mic)/i.test(sig))return false;return /^(发送|提交|send|submit)$/i.test(aria)||/(发送消息|发送提示|\\bsend\\b)/i.test(sig);}"
-                + "function tryAutoSend(attempt){if(!AUTO)return;try{var btns=Array.prototype.slice.call(document.querySelectorAll('button,[role=\"button\"],input[type=\"submit\"]'));var sb=null;for(var j=btns.length-1;j>=0;j--){var b=btns[j];var r=b.getBoundingClientRect();if(!r||r.width<10||r.height<10)continue;if(isSendBtn(b)){sb=b;break;}}if(sb&&!sb.disabled&&sb.getAttribute('aria-disabled')!=='true'){sb.click();return;}if((attempt||0)<16)setTimeout(function(){tryAutoSend((attempt||0)+1);},350);}catch(e){}}"
+                + "function tryAutoSend(attempt){if(!AUTO)return;try{"
+                + "if(!window.MusePool||!window.MusePool.canSendHandoff(REVEAL))return;"
+                + "var btns=Array.prototype.slice.call(document.querySelectorAll('button,[role=\"button\"],input[type=\"submit\"]'));var sb=null;for(var j=btns.length-1;j>=0;j--){var b=btns[j];var r=b.getBoundingClientRect();if(!r||r.width<10||r.height<10)continue;if(isSendBtn(b)){sb=b;break;}}if(sb&&!sb.disabled&&sb.getAttribute('aria-disabled')!=='true'){sb.click();return;}if((attempt||0)<16)setTimeout(function(){tryAutoSend((attempt||0)+1);},350);}catch(e){}}"
                 + "async function run(){"
+                + "  var retry=false;"
                 + "  try{"
                 + "    var inputs=document.querySelectorAll('input[type=\"file\"]');"
                 + "    var fi=inputs&&inputs.length?inputs[inputs.length-1]:null;"
-                + "    if(!fi||(!isHydrated(fi)&&tries<20)){if(++tries<24){setTimeout(run,250);return;}if(!fi){notifyReveal();return;}}"
+                + "    if(!fi||(!isHydrated(fi)&&tries<20)){if(++tries<24){retry=true;setTimeout(run,250);return;}if(!fi){notifyReveal();return;}}"
                 + "    var dt=new DataTransfer();"
                 + "    for(var i=0;i<ITEMS.length;i++){"
                 + "      var it=ITEMS[i];"
@@ -823,9 +834,9 @@ public final class MergedPoolBridgeHelper {
                 + "      fi.dispatchEvent(new Event('change',{bubbles:true}));"
                 + "      setTimeout(function(){try{if(!document.querySelector('button[aria-label*=\"移除\"],button[aria-label*=\"Remove\"]')){fi.dispatchEvent(new Event('change',{bubbles:true}));}}catch(e){}},280);"
                 + "    }"
-                + "    setTimeout(function(){notifyReveal();if(AUTO)setTimeout(function(){tryAutoSend(0);},420);},520);"
+                + "    setTimeout(function(){notifyReveal();if(AUTO&&dt.files.length===ITEMS.length)setTimeout(function(){tryAutoSend(0);},420);},520);"
                 + "  }catch(e){notifyReveal();}finally{"
-                + "    try{if(window.MusePool&&typeof window.MusePool.onHandoffStreamConsumed==='function')window.MusePool.onHandoffStreamConsumed(TOKEN);}catch(x){}"
+                + "    try{if(!retry&&window.MusePool&&typeof window.MusePool.onHandoffStreamConsumed==='function')window.MusePool.onHandoffStreamConsumed(TOKEN);}catch(x){}"
                 + "  }"
                 + "}"
                 + "run();return '1';"
@@ -856,6 +867,7 @@ public final class MergedPoolBridgeHelper {
             ParsedPoolEvent ev = new ParsedPoolEvent();
             ev.type = type;
             ev.detail = root.optString("detail", "");
+            ev.sendFailure = root.optBoolean("sendFailure", false);
             ev.token = root.optString("token", "");
             ev.title = root.optString("title", "");
             ev.threadId = root.optString("threadId", "");

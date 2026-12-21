@@ -127,7 +127,7 @@ Muse 聊天页左上角的圆圈只显示当前账号的剩余周额度。例如
 
 倒计时根据 Muse 返回的重置时间计算。退出登录、删除账号或到达重置时间后，旧数据不再显示。如果没有已知的重置时间，只显示额度圈，缓存最多保留 7 天。
 
-使用 `./gradlew -PsideBySide=true assembleRelease` 构建独立包 `com.seekstars.muselauncher.quota`。安装后显示为「Muse 登录器 · 额度版」，不会覆盖原版，也不会下载原版更新。无需卸载原版。
+使用 `./gradlew -PsideBySide=true assembleRelease` 构建独立包 `com.seekstars.muselauncher.quota`。从 1.7.0 起，两版的桌面名称均为「muse多开器」。并装时可通过包名区分，额度版以 `.quota` 结尾，不会覆盖原版，也不会下载原版更新。
 
 先在原版「全局设置 → 账号备份 → 导出」保存 JSON，首次打开额度版时选「选择备份文件」，核对数量后导入；也可跳过，稍后在设置中导入。登录会话不跨应用迁移，额度版的每个账号需要重新登录；原版登录不受影响。
 
