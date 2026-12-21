@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Muse Launcher</string>
+    <string name="app_name">muse多开器</string>
     <string name="drawer_title">Muse Accounts</string>
     <string name="accounts_count_fmt">%d accounts · Isolated</string>
     <string name="add_account">Add Muse Account</string>
@@ -450,7 +450,7 @@
     <string name="quota_reset_hours">Resets in %1$dh</string>
     <string name="quota_reset_minutes">Resets in %1$dm</string>
     <string name="quota_reset_soon">Resets in under 1 min</string>
-    <string name="app_name_quota">Muse Launcher · Quota</string>
+    <string name="app_name_quota">muse多开器</string>
     <string name="quota_import_title">Import settings from Muse Launcher?</string>
     <string name="quota_import_message">In the original app, open Global settings → Account backup → Export. Choose that JSON file here to import account names, order, tags, text avatars and proxy settings. Login sessions stay in the original app; sign in again here. You can also import later from Global settings.</string>
     <string name="quota_import_skip">Skip</string>

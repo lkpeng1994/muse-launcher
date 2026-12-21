@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Muse 登录器</string>
+    <string name="app_name">muse多开器</string>
     <string name="drawer_title">Muse 账号</string>
     <string name="accounts_count_fmt">%d 个账号 · 相互隔离</string>
     <string name="add_account">添加 Muse 账号</string>
@@ -450,7 +450,7 @@
     <string name="quota_reset_hours">%1$d小时后重置</string>
     <string name="quota_reset_minutes">%1$d分钟后重置</string>
     <string name="quota_reset_soon">1分钟内重置</string>
-    <string name="app_name_quota">Muse 登录器 · 额度版</string>
+    <string name="app_name_quota">muse多开器</string>
     <string name="quota_import_title">从原版导入账号配置？</string>
     <string name="quota_import_message">在原版「全局设置 → 账号备份」中导出 JSON，再在这里选择该文件。可以导入账号名称、顺序、标签、文字头像和代理配置。登录状态仍保留在原版，在额度版需重新登录。也可稍后到全局设置导入。</string>
     <string name="quota_import_skip">暂时跳过</string>
