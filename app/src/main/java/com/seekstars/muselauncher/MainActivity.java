@@ -307,6 +307,8 @@ public class MainActivity extends AppCompatActivity {
     private boolean activeQuotaBalanceConfirmMode;
     private boolean poolBalanceDialogShowing;
     private long lastAutoHandoffAtMs;
+    private long manualMemberId = -1L;
+    private volatile long memberSelectionVersion;
     private boolean poolHandoffBusy;
     private TextView btnMergeAccounts;
     private View mergedPoolBar;
@@ -435,6 +437,9 @@ public class MainActivity extends AppCompatActivity {
 
         setContentView(R.layout.activity_main);
         if (savedInstanceState != null) {
+            if (savedInstanceState.getLong("manualMember", -1L) == store.getCurrentId()) {
+                manualMemberId = store.getCurrentId();
+            }
             long id = savedInstanceState.getLong("resumeAccount", -1);
             if (id == store.getCurrentId() && store.findById(id) != null) {
                 rememberChat(id, savedInstanceState.getString("resumeChat"));
@@ -1620,6 +1625,7 @@ public class MainActivity extends AppCompatActivity {
         super.onSaveInstanceState(outState);
         if (store == null) return;
         long id = store.getCurrentId();
+        if (manualMemberId == id) outState.putLong("manualMember", id);
         String chat = resumeChats.get(id);
         if (chat != null) {
             outState.putLong("resumeAccount", id);
@@ -3966,6 +3972,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private boolean switchTo(long id, boolean animate) {
+        return switchTo(id, animate, null);
+    }
+
+    private boolean switchTo(long id, boolean animate, String manualPoolId) {
         Account a = store.findById(id);
         if (a == null) return false;
         Account previous = store.findById(store.getCurrentId());
@@ -3978,6 +3988,18 @@ public class MainActivity extends AppCompatActivity {
         }
         // 目标准备成功后才发布选中账号，避免失败时画面/代理/账号互相错位。
         cancelRailQuotaProbe();
+        if (manualPoolId != null) {
+            // 手选成员优先于之前排队的预加载回调，包括超时兜底。
+            for (Runnable reveal : pendingPreloadReveals.values()) mainHandler.removeCallbacks(reveal);
+            pendingPreloadReveals.clear();
+            pendingPoolStitches.clear();
+            memberSelectionVersion++;
+            manualMemberId = id;
+            mergedPools.setActivePoolId(manualPoolId);
+            mergedPools.setPoolActiveMember(manualPoolId, id);
+        } else if (manualMemberId != id) {
+            manualMemberId = -1L;
+        }
         store.setCurrent(id);
         renderAccounts();
         renderSharedSpace(false);
@@ -7843,11 +7865,7 @@ public class MainActivity extends AppCompatActivity {
         row.addView(makeIconBtn(tc, R.drawable.ic_settings, colorIcon, R.drawable.bg_rail_btn,
                 getString(R.string.cd_config), v -> openConfig(m.id)));
 
-        row.setOnClickListener(v -> {
-            mergedPools.setActivePoolId(pool.id);
-            mergedPools.setPoolActiveMember(pool.id, m.id);
-            switchTo(m.id, false);
-        });
+        row.setOnClickListener(v -> switchTo(m.id, false, pool.id));
         return row;
     }
 
@@ -8061,14 +8079,19 @@ public class MainActivity extends AppCompatActivity {
                 renderAccounts();
                 refreshMergedPoolBar();
             };
-            pendingPreloadReveals.put(targetAccountId, reveal);
+            schedulePoolReveal(targetAccountId, reveal);
             targetWv.loadUrl(targetUrl);
-            mainHandler.postDelayed(reveal, 3800L);
         } else {
             switchTo(targetAccountId, false);
             renderAccounts();
             refreshMergedPoolBar();
         }
+    }
+
+    private void schedulePoolReveal(long accountId, Runnable reveal) {
+        Runnable previous = pendingPreloadReveals.put(accountId, reveal);
+        if (previous != null) mainHandler.removeCallbacks(previous);
+        mainHandler.postDelayed(reveal, 3800L);
     }
 
     private void syncWebViewPoolBridge(WebView wv, long accountId) {
@@ -8173,7 +8196,8 @@ public class MainActivity extends AppCompatActivity {
                     probeOtherWarmMembersQuota(fresh, accountId);
                 }
                 MergedPoolStore.QuotaDecision dec = mergedPools.evaluateQuotaAction(fresh.id, accountId, now);
-                if (MergedPoolStore.QUOTA_ACTION_SILENT_SWITCH_WEEKLY.equals(dec.action)
+                if (manualMemberId != accountId
+                        && MergedPoolStore.QUOTA_ACTION_SILENT_SWITCH_WEEKLY.equals(dec.action)
                         && fresh.autoHandoffOnQuota && !poolHandoffBusy
                         && dec.recommendedAccountId > 0L && dec.recommendedAccountId != accountId) {
                     String curUrl = currentWebView != null ? currentWebView.getUrl() : "";
@@ -8222,6 +8246,16 @@ public class MainActivity extends AppCompatActivity {
         }
         probeOtherWarmMembersQuota(fresh, accountId);
         MergedPoolStore.QuotaDecision dec = mergedPools.evaluateQuotaAction(fresh.id, accountId, now);
+
+        // 页面恢复时也可能再次报告历史额度提示。允许浏览，实际发送仍走原有额度保护。
+        if (!isPreSend && manualMemberId == accountId) {
+            if (MergedPoolStore.QUOTA_ACTION_CONFIRM_BALANCE.equals(dec.action)) {
+                showPoolBalanceWarningBanner(fresh, accountId);
+            } else {
+                showPoolQuotaBanner(fresh, accountId, ev.detail);
+            }
+            return;
+        }
 
         if ((MergedPoolStore.QUOTA_ACTION_SILENT_SWITCH_WEEKLY.equals(dec.action)
                 || MergedPoolStore.QUOTA_ACTION_SILENT_SWITCH_BALANCE.equals(dec.action))
@@ -8424,9 +8458,8 @@ public class MainActivity extends AppCompatActivity {
                 refreshMergedPoolBar();
                 toast(msg);
             };
-            pendingPreloadReveals.put(route.accountId, reveal);
+            schedulePoolReveal(route.accountId, reveal);
             targetWv.loadUrl(MergedPoolBridgeHelper.NEW_THREAD_URL);
-            mainHandler.postDelayed(reveal, 3800L);
         } catch (Exception ex) {
             toast(getString(R.string.toast_pool_error_fmt, ex.getMessage()));
         }
@@ -8482,9 +8515,8 @@ public class MainActivity extends AppCompatActivity {
             renderAccounts();
             refreshMergedPoolBar();
         };
-        pendingPreloadReveals.put(accountId, reveal);
+        schedulePoolReveal(accountId, reveal);
         targetWv.loadUrl(url);
-        mainHandler.postDelayed(reveal, 3800L);
     }
 
     private void performMergedPoolHandoff(String poolId, boolean markFromCooldown, String reason) {
@@ -8505,6 +8537,7 @@ public class MainActivity extends AppCompatActivity {
         }
         poolHandoffBusy = true;
         long fromId = store.getCurrentId();
+        long selectionAtStart = memberSelectionVersion;
         Account fromAcct = store.findById(fromId);
         String fromName = fromAcct != null ? fromAcct.name : ("Muse " + fromId);
         if (!autoSend) {
@@ -8541,6 +8574,10 @@ public class MainActivity extends AppCompatActivity {
                             ev != null && ev.videoUsedKeyframesOnly,
                             effectiveDraft,
                             chinese);
+                    if (selectionAtStart != memberSelectionVersion) {
+                        runOnUiThread(() -> poolHandoffBusy = false);
+                        return;
+                    }
                     MergedPoolStore.PoolRouteResult route = mergedPools.triggerQuotaHandoff(
                             pool.id, fromId, markFromCooldown, reason,
                             MergedPoolStore.DEFAULT_COOLDOWN_MS, System.currentTimeMillis());
@@ -8552,6 +8589,13 @@ public class MainActivity extends AppCompatActivity {
                     }
 
                     runOnUiThread(() -> {
+                        if (selectionAtStart != memberSelectionVersion) {
+                            poolHandoffBusy = false;
+                            if (manualMemberId == store.getCurrentId() && pool.memberAccountIds.contains(manualMemberId)) {
+                                mergedPools.setPoolActiveMember(pool.id, manualMemberId);
+                            }
+                            return;
+                        }
                         if (route.accountId <= 0L) {
                             poolHandoffBusy = false;
                             toast(getString(R.string.toast_pool_no_backup));
@@ -8569,6 +8613,7 @@ public class MainActivity extends AppCompatActivity {
                             if (!revealed.compareAndSet(false, true) || isFinishing() || isDestroyed()) return;
                             pendingRevealActions.remove(revealToken);
                             poolHandoffBusy = false;
+                            if (selectionAtStart != memberSelectionVersion) return;
                             switchTo(route.accountId, false);
                             renderAccounts();
                             refreshMergedPoolBar();
@@ -8632,6 +8677,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void deliverPendingPoolStitchToWebView(WebView wv, long accountId, PendingPoolStitch ctx) {
         if (pendingPoolStitches.remove(accountId) == null || wv == null) return;
+        long selectionAtDelivery = memberSelectionVersion;
         Runnable applyUi = () -> {
             // 注意：双缓冲预装配期间 wv 处于 View.INVISIBLE 后台态，因此校验 webViews.get(accountId) == wv 而非 currentWebView == wv
             if (isFinishing() || isDestroyed() || webViews.get(accountId) != wv) return;
@@ -8639,17 +8685,20 @@ public class MainActivity extends AppCompatActivity {
             injectPromptIntoWebView(wv, ctx.promptText, false);
         };
         mainHandler.postDelayed(() -> {
+            if (selectionAtDelivery != memberSelectionVersion) return;
             if (isFinishing() || isDestroyed() || webViews.get(accountId) != wv) return;
             copyTextToClipboard("Muse Continuation", ctx.promptText);
             applyUi.run();
             // SPA 水合可能滞后，1.2 秒后再温和补挂一次顶部缝合气泡（仅手动模式补填输入框，避免自动发送后重复写回草稿）
             mainHandler.postDelayed(() -> {
+                if (selectionAtDelivery != memberSelectionVersion) return;
                 if (isFinishing() || isDestroyed() || webViews.get(accountId) != wv) return;
                 wv.evaluateJavascript(MergedPoolBridgeHelper.buildStitchHistoryScript(ctx.stitchedHtml, darkTheme), null);
                 if (!ctx.autoSend) {
                     wv.evaluateJavascript(
                             "(function(){var t=document.querySelector('textarea');return (t&&t.value&&t.value.length>0)?'1':'0';})()",
                             hasVal -> {
+                                if (selectionAtDelivery != memberSelectionVersion) return;
                                 if (hasVal == null || !hasVal.contains("1")) {
                                     injectPromptIntoWebView(wv, ctx.promptText, false);
                                 }
@@ -8711,7 +8760,7 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 mainHandler.postDelayed(() -> {
                     runPendingReveal(ctx.revealToken);
-                    if (ctx.autoSend && webViews.get(accountId) == wv) {
+                    if (selectionAtDelivery == memberSelectionVersion && ctx.autoSend && webViews.get(accountId) == wv) {
                         injectPromptIntoWebView(wv, ctx.promptText, true);
                     }
                 }, 350L);
