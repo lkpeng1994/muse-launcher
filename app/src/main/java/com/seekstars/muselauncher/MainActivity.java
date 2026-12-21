@@ -165,6 +165,9 @@ public class MainActivity extends AppCompatActivity {
     private final List<RailAccountQuota> railQuotaRows = new ArrayList<>();
     private ChatQuotaBadge chatQuotaBadge;
     private WeeklyQuotaCache drawerQuotaCache;
+    private MuseSpaceProjects spaceProjects;
+    private final Map<Long, TextView> drawerProjectLabels = new HashMap<>();
+    private final Runnable readSpaceProjects = this::readCurrentSpaceProjects;
     private final List<DrawerAccountQuota> drawerQuotaRows = new ArrayList<>();
     private final Runnable drawerQuotaTick = this::refreshDrawerQuotas;
     private boolean uiResumed;
@@ -415,6 +418,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         store = new AccountsStore(this);
         drawerQuotaCache = new WeeklyQuotaCache(new SharedPreferencesStore(this, "drawer_weekly_quota"));
+        spaceProjects = new MuseSpaceProjects(getSharedPreferences("muse_space_projects", MODE_PRIVATE));
         darkTheme = store.isDarkTheme();
         AppCompatDelegate.setDefaultNightMode(
                 darkTheme ? AppCompatDelegate.MODE_NIGHT_YES : AppCompatDelegate.MODE_NIGHT_NO);
@@ -631,7 +635,10 @@ public class MainActivity extends AppCompatActivity {
         drawerLayout.addDrawerListener(new DrawerLayout.SimpleDrawerListener() {
             @Override
             public void onDrawerOpened(@NonNull View drawerView) {
-                if (drawerView == drawerContent) refreshDrawerQuotas();
+                if (drawerView == drawerContent) {
+                    refreshDrawerQuotas();
+                    readCurrentSpaceProjects();
+                }
                 if (drawerView == drawerContent && taskBoardEnabled && showingTaskTab && taskListDirty) {
                     renderTaskBoard(true);
                 }
@@ -1679,6 +1686,7 @@ public class MainActivity extends AppCompatActivity {
                 onWebViewPoolUrlChanged(a.id, url);
                 if (a.id == store.getCurrentId()) {
                     updatePageControls();
+                    scheduleProjectRead();
                 }
             }
 
@@ -1716,6 +1724,7 @@ public class MainActivity extends AppCompatActivity {
                 if (MuseUrlHelper.isMusePage(url)) {
                     refreshLogged(false);
                     scheduleRailQuotaProbe();
+                    scheduleProjectRead();
                 }
             }
 
@@ -2286,6 +2295,7 @@ public class MainActivity extends AppCompatActivity {
         // 登录状态可能独立于配置变化，快速切回也必须重新检查。
         refreshLogged(true);
         scheduleRailQuotaProbe();
+        scheduleProjectRead();
         Account cur = store.findById(store.getCurrentId());
         if (cur != null) ProxyHelper.applyForAccount(cur.id, cur.proxy);
         else ProxyHelper.apply("");
@@ -2329,6 +2339,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         uiResumed = false;
+        mainHandler.removeCallbacks(readSpaceProjects);
         mainHandler.removeCallbacks(wakeAfterBackground);
         mainHandler.removeCallbacks(drawerQuotaTick);
         mainHandler.removeCallbacks(railQuotaExpiry);
@@ -3984,6 +3995,7 @@ public class MainActivity extends AppCompatActivity {
         currentWebView = target;
         if (!inBackground) resumeWebViewTimersIfNeeded();
         scheduleRailQuotaProbe();
+        scheduleProjectRead();
         syncWebViewPoolBridge(target, a.id);
         target.evaluateJavascript(MergedPoolBridgeHelper.buildSetPausedScript(false), null);
         for (Map.Entry<Long, WebView> en : webViews.snapshot().entrySet()) {
@@ -4056,6 +4068,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         drawerQuotaCache.forget(id);
+        spaceProjects.forget(id);
         resumeChats.remove(id);
         try {
             Profile p = profileStore.getProfile(profileName(id));
@@ -4133,14 +4146,19 @@ public class MainActivity extends AppCompatActivity {
                 boolean logged = cookies != null && cookies.contains(AUTH_COOKIE_MARKER);
                 if (!logged) {
                     drawerQuotaCache.forget(a.id);
+                    spaceProjects.forget(a.id);
                     resumeChats.remove(a.id);
                 }
                 if (logged != a.logged) {
                     a.logged = logged;
+                    if (!logged) refreshDrawerProjects(a);
                     if (store.getCurrentId() == a.id) {
                         cancelRailQuotaProbe();
                         refreshRailQuota();
-                        if (logged) scheduleRailQuotaProbe();
+                        if (logged) {
+                            scheduleRailQuotaProbe();
+                            scheduleProjectRead();
+                        }
                     }
                     probeChanged = true;
                 }
@@ -4163,6 +4181,7 @@ public class MainActivity extends AppCompatActivity {
         mainHandler.removeCallbacks(railQuotaExpiry);
         railQuotaRows.clear();
         drawerQuotaRows.clear();
+        drawerProjectLabels.clear();
         railAvatars.removeAllViews();
         accountList.removeAllViews();
         String q = query();
@@ -4485,11 +4504,11 @@ public class MainActivity extends AppCompatActivity {
         return searchInput != null ? searchInput.getText().toString().trim() : "";
     }
 
-    /** 按 名称 + 标签 过滤（忽略大小写，空 query 全匹配） */
+    /** 按账号名称、标签或空间项目名过滤。 */
     private boolean matches(Account a, String q) {
         if (q.isEmpty()) return true;
         String key = q.toLowerCase();
-        if (a.name.toLowerCase().contains(key)) return true;
+        if (a.name.toLowerCase().contains(key) || spaceProjects.names(a).toLowerCase().contains(key)) return true;
         for (String t : a.tags) {
             if (t.toLowerCase().contains(key)) return true;
         }
@@ -4650,6 +4669,51 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void scheduleProjectRead() {
+        mainHandler.removeCallbacks(readSpaceProjects);
+        if (!uiResumed) return;
+        // Muse loads its cards asynchronously, including on in-page navigation.
+        mainHandler.postDelayed(readSpaceProjects, 500L);
+        mainHandler.postDelayed(readSpaceProjects, 2500L);
+    }
+
+    private void readCurrentSpaceProjects() {
+        WebView page = currentWebView;
+        if (!uiResumed || page == null || !MuseUrlHelper.isMusePage(page.getUrl())) return;
+        Account account = store.findById(store.getCurrentId());
+        if (account == null || !account.logged || webViews.get(account.id) != page) return;
+        page.evaluateJavascript(MuseSpaceProjects.READ, result -> {
+            if (isDestroyed() || isFinishing() || store.findById(account.id) != account
+                    || webViews.snapshot().get(account.id) != page) return;
+            if (!spaceProjects.update(account, result)) return;
+            if (!query().isEmpty() && editId == -1 && confirmDelId == -1 && editPoolId == null) {
+                renderAccounts();
+            } else {
+                refreshDrawerProjects(account);
+            }
+        });
+    }
+
+    private void addDrawerProjects(LinearLayout info, Account account, Context tc, boolean compact) {
+        TextView label = new TextView(tc);
+        label.setTextColor(tc.getColor(R.color.text_primary));
+        label.setTextSize(compact ? 11f : 12f);
+        label.setPadding(0, dp(2), 0, 0);
+        label.setMaxLines(2);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(label);
+        drawerProjectLabels.put(account.id, label);
+        refreshDrawerProjects(account);
+    }
+
+    private void refreshDrawerProjects(Account account) {
+        TextView label = drawerProjectLabels.get(account.id);
+        if (label == null) return;
+        String names = spaceProjects.names(account);
+        label.setText(names.isEmpty() ? "" : getString(R.string.drawer_space_projects, names));
+        label.setVisibility(names.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
     private View makeDrawerRow(Context tc, Account a) {
         int colorText = ContextCompat.getColor(tc, R.color.text_primary);
         int colorMuted = ContextCompat.getColor(tc, R.color.text_muted);
@@ -4766,6 +4830,7 @@ public class MainActivity extends AppCompatActivity {
         sub.setMaxLines(1);
         sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
         info.addView(sub);
+        addDrawerProjects(info, a, tc, false);
 
         row.addView(info);
         row.addView(makeIconBtn(tc, R.drawable.ic_more, colorIcon, R.drawable.bg_rail_btn,
@@ -7752,6 +7817,7 @@ public class MainActivity extends AppCompatActivity {
         tvMeta.setMaxLines(1);
         tvMeta.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(tvMeta);
+        addDrawerProjects(info, m, tc, true);
         row.addView(info);
 
         if (cooled) {

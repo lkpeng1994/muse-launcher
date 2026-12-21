@@ -109,7 +109,8 @@
     <string name="cd_reorder">调整位置</string>
     <string name="cd_delete">删除账号</string>
     <string name="cd_config">账号配置</string>
-    <string name="search_hint">搜索名称或标签</string>
+    <string name="search_hint">搜索账号、标签或项目</string>
+    <string name="drawer_space_projects">空间 · %1$s</string>
     <string name="search_empty">没有匹配的账号</string>
     <!-- 账号配置页 -->
     <string name="config_title">账号配置</string>

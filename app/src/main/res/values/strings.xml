@@ -109,7 +109,8 @@
     <string name="cd_reorder">Reorder</string>
     <string name="cd_delete">Delete account</string>
     <string name="cd_config">Account settings</string>
-    <string name="search_hint">Search name or tag</string>
+    <string name="search_hint">Search accounts, tags or projects</string>
+    <string name="drawer_space_projects">Spaces · %1$s</string>
     <string name="search_empty">No matching accounts</string>
     <!-- Account config page -->
     <string name="config_title">Account Settings</string>
