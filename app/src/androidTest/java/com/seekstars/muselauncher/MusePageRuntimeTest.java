@@ -60,6 +60,22 @@ public class MusePageRuntimeTest {
         return result.get();
     }
 
+    @Test public void hiddenChatKeepAliveOnlyMovesPointerAndPreservesDraft() throws Exception {
+        eval("window.moves=0;window.actions=0;"
+                + "for(const type of ['pointermove','mousemove'])"
+                + " window.addEventListener(type,e=>{if(e.buttons===0&&e.target===document.body)moves++});"
+                + "for(const type of ['pointerdown','touchstart','click','input','focus','visibilitychange'])"
+                + " window.addEventListener(type,()=>actions++,true);"
+                + "Object.defineProperty(document,'hidden',{value:true})");
+        eval(MusePageWake.KEEP_ALIVE); // library page
+        assertEquals("0", eval("moves"));
+        eval("history.replaceState({},'', '/thread/fixture')");
+        eval(MusePageWake.KEEP_ALIVE);
+        assertEquals("2", eval("moves"));
+        assertEquals("0", eval("actions+sent"));
+        assertEquals("\"draft\"", eval("document.querySelector('textarea').value"));
+    }
+
     @Test public void navigationSubsetDoesNotEraseLibraryOrJoinSearchTerms() throws Exception {
         Context c = AndroidTestSupport.targetContext();
         MuseSpaceProjects projects = new MuseSpaceProjects(c.getSharedPreferences("test_space", Context.MODE_PRIVATE));

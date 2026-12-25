@@ -23,7 +23,7 @@ public final class MergedPoolBridgeHelper {
     public static final String NEW_THREAD_URL = "https://muse.ai/thread/new";
     public static final String VIRTUAL_HANDOFF_PREFIX = "/__muse_pool_handoff__/";
     // Public build reference used before the settings bundle is loaded.
-    public static final String DEFAULT_SUBSCRIPTION_ACTION_ID = "40b8543b16fd341fb0eabb78dda06647b09e0e8472";
+    public static final String DEFAULT_SUBSCRIPTION_ACTION_ID = "406cd44441421b58cea8309747129141947de9f499";
 
     public static final class HistoryEntry {
         public final String url;
@@ -50,6 +50,8 @@ public final class MergedPoolBridgeHelper {
         public int streamedCount;
         public int weeklyPercentUsed = -1;
         public String weeklyQuotaStatus = "";
+        public String subscriptionActionId = "";
+        public boolean displayOnly;
         public long weeklyResetAtMs;
         public long topupBalance = -1L;
         public long topupTotal = -1L;
@@ -133,28 +135,89 @@ public final class MergedPoolBridgeHelper {
 
     // Shared with the passive rail indicator. Pool-only routing/guard logic is never
     // installed for standalone accounts.
-    private static String subscriptionProbeFunctions() {
-        return ""
-                + "function parseAndEmitSubscriptionText(txt){"
+    private static String subscriptionProbeFunctions(String cachedActionId) {
+        String cached = cachedActionId != null && cachedActionId.matches("[0-9a-fA-F]{32,64}") ? cachedActionId : "";
+        return "var cachedAction='" + cached + "';"
+                + "function findSubscriptionNode(obj,depth){"
+                + "  if(!obj||typeof obj!=='object'||depth>5)return null;"
+                + "  if(obj.subscription&&typeof obj.subscription==='object')return obj.subscription;"
+                + "  if(Array.isArray(obj)){for(var i=0;i<obj.length;i++){var r=findSubscriptionNode(obj[i],depth+1);if(r)return r;}return null;}"
+                + "  var ks=Object.keys(obj);for(var j=0;j<ks.length;j++){var r2=findSubscriptionNode(obj[ks[j]],depth+1);if(r2)return r2;}"
+                + "  return null;"
+                + "}"
+                + "function resolveUsedPct(rawPct,usageLabel){"
+                + "  var lm=String(usageLabel||'').match(/(\\d+(?:\\.\\d+)?)\\s*%/);"
+                + "  var lp=lm?Math.max(0,Math.min(100,Math.round(parseFloat(lm[1])))):-1;"
+                + "  var np=-1;"
+                + "  if(typeof rawPct==='number'&&isFinite(rawPct)&&rawPct>=0){"
+                + "    np=(rawPct>0&&rawPct<1)?Math.round(rawPct*100):Math.round(rawPct);"
+                + "    np=Math.max(0,Math.min(100,np));"
+                + "  }"
+                + "  return lp>=0?lp:np;"
+                + "}"
+                + "function parseMonthDayText(txt){"
+                + "  if(!txt)return 0;var s=String(txt);var now=new Date(),mo=-1,dy=-1;"
+                + "  var mZh=s.match(/(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*日/);"
+                + "  if(mZh){mo=parseInt(mZh[1],10);dy=parseInt(mZh[2],10);}"
+                + "  if(mo<1){var ms={jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};"
+                + "    var mEn=s.match(/\\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?\\s+(\\d{1,2})\\b/i);"
+                + "    if(mEn){mo=ms[mEn[1].toLowerCase().slice(0,3)]||-1;dy=parseInt(mEn[2],10);}"
+                + "  }"
+                + "  if(mo<1||mo>12||dy<1||dy>31)return 0;"
+                + "  var y=now.getFullYear();var d=new Date(y,mo-1,dy,23,59,59);"
+                + "  if(d.getTime()<now.getTime())d=new Date(y+1,mo-1,dy,23,59,59);if(d.getTime()-now.getTime()>8*86400000)return 0;"
+                + "  return d.getTime();"
+                + "}"
+                + "function parseResetVal(v){"
+                + "  if(typeof v==='number'&&isFinite(v)&&v>0)return v<100000000000?Math.round(v*1000):Math.round(v);"
+                + "  if(typeof v==='string'&&v.trim()){"
+                + "    var s=v.trim();if(s.indexOf('$D')===0)s=s.slice(2);"
+                + "    if(/^\\d{10,13}$/.test(s)){var n=parseInt(s,10);return n<100000000000?n*1000:n;}"
+                + "    if(!/\\d{4}/.test(s))return parseMonthDayText(s);var dp=Date.parse(s);if(isFinite(dp)&&dp>0)return Math.round(dp);"
+                + "    return parseMonthDayText(s);"
+                + "  }"
+                + "  return 0;"
+                + "}"
+                + "function resolveResetMs(u,sub){"
+                + "  var cands=[u.resetsAt,u.resetAt,u.nextResetAt,u.periodEnd,u.windowEndsAt,u.resetTime,sub.resetsAt,sub.resetAt,sub.usageResetAt,sub.weeklyResetAt,sub.usageRowSubtitle,sub.usageRowSubLabel,sub.usageRowDescription,u.resetLabel,u.subtitle];"
+                + "  for(var i=0;i<cands.length;i++){var ms=parseResetVal(cands[i]);if(ms>0)return ms;}"
+                + "  return 0;"
+                + "}"
+                + "function parseAndEmitSubscriptionText(txt,actId){"
                 + "  if(!active||!txt||txt.indexOf('\"subscription\"')===-1)return false;"
                 + "  try{"
                 + "    var lines=txt.split('\\n');var sub=null;"
                 + "    for(var i=0;i<lines.length;i++){"
-                + "      var ln=lines[i];var idx=ln.indexOf('{');if(idx<0||ln.indexOf('\"subscription\"')===-1)continue;"
-                + "      try{var obj=JSON.parse(ln.slice(idx));if(obj&&obj.subscription){sub=obj.subscription;break;}}catch(e){}"
+                + "      var ln=lines[i];var idx=ln.search(/[\\[{]/);if(idx<0||ln.indexOf('\"subscription\"')===-1)continue;"
+                + "      try{sub=findSubscriptionNode(JSON.parse(ln.slice(idx)),0);if(sub)break;}catch(e){}"
                 + "    }"
                 + "    if(!sub)return false;"
-                + "    var u=sub.usage||{};"
-                + "    var state=String(u.state||'');"
-                + "    var pct=(state==='UNLIMITED')?0:(typeof u.percentUsed==='number'?Math.max(0,Math.min(100,Math.round(u.percentUsed))):-1);"
-                + "    var qs=String(u.quotaStatus||'');"
-                + "    var resetRaw=typeof u.resetsAt==='number'?u.resetsAt:0;"
-                + "    var resetMs=resetRaw>0?(resetRaw<100000000000?Math.round(resetRaw*1000):Math.round(resetRaw)):0;"
+                + "    var u=sub.usage||sub.weeklyUsage||sub.weekly||{};"
+                + "    var state=String(u.state||sub.state||'');"
+                + "    var uLabel=String(sub.usageRowValueLabel||u.rowValueLabel||u.label||'');"
+                + "    var tLabel=String(sub.topupRowValueLabel||sub.extraUsageRowValueLabel||'');"
+                + "    var rawPct=(typeof u.percentUsed==='number')?u.percentUsed:(typeof u.usedPercent==='number'?u.usedPercent:(typeof u.percentage==='number'?u.percentage:(typeof u.percent==='number'?u.percent:(typeof sub.percentUsed==='number'?sub.percentUsed:-1))));"
+                + "    var pct=(state==='UNLIMITED')?0:resolveUsedPct(rawPct,uLabel);"
+                + "    var qs=String(u.quotaStatus||sub.quotaStatus||'');"
+                + "    var resetMs=resolveResetMs(u,sub);"
                 + "    var tb=(typeof sub.topupBalance==='number')?Math.max(0,Math.round(sub.topupBalance)):0;"
                 + "    var tt=(typeof sub.topupTotal==='number')?Math.max(0,Math.round(sub.topupTotal)):0;"
-                + "    emit({type:'QUOTA_STATUS',weeklyPercentUsed:pct,weeklyQuotaStatus:qs,weeklyResetAtMs:resetMs,topupBalance:tb,topupTotal:tt,usageLabel:String(sub.usageRowValueLabel||''),topupLabel:String(sub.topupRowValueLabel||'')});"
+                + "    if(pct<0&&!qs)return false;emit({type:'QUOTA_STATUS',actionId:actId||'',weeklyPercentUsed:pct,weeklyQuotaStatus:qs,weeklyResetAtMs:resetMs,topupBalance:tb,topupTotal:tt,usageLabel:uLabel,topupLabel:tLabel});"
                 + "    return true;"
                 + "  }catch(e){return false;}"
+                + "}"
+                + "function scrapeVisibleUsageDom(){"
+                + "  if(!active||paused||document.hidden)return false;"
+                + "  var root=document.querySelector('[role=dialog], [data-testid*=settings]');"
+                + "  if(!root&&/^\\/settings(?:\\/|$)/.test(location.pathname))root=document.body;"
+                + "  var txt=root&&root.innerText||'';"
+                + "  var section=txt.split(/额外的使用额度|Extra\\s+usage/i)[0];"
+                + "  var wm=section.match(/(?:周限额|每周限额|Weekly\\s+limit|使用情况|Usage)[\\s\\S]{0,140}?(已使用\\s*\\d+(?:\\.\\d+)?%|\\d+(?:\\.\\d+)?%\\s*used)/i);"
+                + "  if(!wm)return false;"
+                + "  var pct=resolveUsedPct(-1,wm[1]);if(pct<0)return false;"
+                + "  var rm=section.match(/(?:周限额重置时间|重置时间|Resets?|Refreshes?)[：:\\s]{0,8}([^\\n]{2,30})/i);"
+                + "  emit({type:'QUOTA_STATUS',displayOnly:true,weeklyPercentUsed:pct,weeklyQuotaStatus:'',weeklyResetAtMs:rm?parseMonthDayText(rm[1]):0});"
+                + "  return true;"
                 + "}"
                 + "async function discoverSubActionId(f,old){"
                 + "  try{"
@@ -162,6 +225,8 @@ public final class MergedPoolBridgeHelper {
                 + "    var res=performance.getEntriesByType('resource').concat(Array.from(document.scripts||[],s=>({name:s.src})));"
                 // Both t.createServerReference(...) and (0,t.createServerReference)(...) occur.
                 + "    var re=/createServerReference\\s*\\)?\\s*\\(\\s*[\"']([0-9a-f]{32,64})[\"'][^)]{0,160}[\"']fetchSubscriptionAction[\"']/;"
+                + "  var re2=/[\"']([0-9a-f]{40,64})[\"'][^;]{0,180}fetchSubscription/i;"
+                + "  var re3=/fetchSubscription[^;]{0,180}[\"']([0-9a-f]{40,64})[\"']/i;"
                 + "    var seen=new Set();"
                 + "    for(var i=res.length-1;i>=0&&active&&seen.size<40;i--){"
                 + "      var u=res[i]&&res[i].name||'';"
@@ -169,31 +234,35 @@ public final class MergedPoolBridgeHelper {
                 + "      seen.add(u);"
                 + "      try{var r=await f(u,{cache:'force-cache'});if(!r.ok)continue;"
                 + "        var t=await r.text();if(!t.includes('fetchSubscriptionAction'))continue;"
-                + "        var m=t.match(re);if(m&&m[1]!==old)return m[1];"
+                + "        var m=t.match(re)||t.match(re2)||t.match(re3);if(m&&m[1]!==old)return m[1];"
                 + "      }catch(e){}"
                 + "    }"
                 + "  }catch(e){}"
                 + "  return old===DEFAULT_SUB_ACT?null:DEFAULT_SUB_ACT;"
                 + "}"
-                + "function requestSubscription(f,actId){"
-                + "  return f('/',{method:'POST',credentials:'include',headers:{'Accept':'text/x-component','Content-Type':'text/plain;charset=UTF-8','Next-Action':actId},body:'[{\"includeAgreement\":false}]'});"
+                + "async function tryProbeWithAction(actId){"
+                + "  if(!active||!actId)return false;"
+                + "  var f=origFetch||window.fetch;"
+                + "  var paths=[];var p=location.pathname||'/';paths.push(p);if(p!=='/')paths.push('/');"
+                + "  for(var i=0;active&&i<paths.length;i++){"
+                + "    try{"
+                + "      var resp=await f(paths[i],{method:'POST',credentials:'include',headers:{'Accept':'text/x-component','Content-Type':'text/plain;charset=UTF-8','Next-Action':actId},body:'[{\"includeAgreement\":false}]'});"
+                + "      if(resp&&resp.ok){var txt=await resp.text();if(parseAndEmitSubscriptionText(txt,actId)){window.__museSubActionId=actId;return true;}}"
+                + "    }catch(e){}"
+                + "  }"
+                + "  return false;"
                 + "}"
                 + "async function probeQuota(force){"
                 + "  if(!active||probeInFlight)return;"
                 + "  var now=Date.now();if(!force&&(paused||document.hidden||(now-lastProbeAt)<20000))return;"
                 + "  probeInFlight=true;lastProbeAt=now;"
                 + "  try{"
-                + "    var f=origFetch||window.fetch;"
-                + "    var actId=window.__museSubActionId||DEFAULT_SUB_ACT;"
-                + "    var resp=await requestSubscription(f,actId);"
-                + "    if(resp&&(resp.status===409||resp.status===404)){"
-                + "      delete window.__museSubActionId;"
-                + "      actId=await discoverSubActionId(f,actId);"
-                + "      if(!actId||!active)return;"
-                + "      resp=await requestSubscription(f,actId);"
-                + "    }"
-                + "    if(resp&&resp.ok&&parseAndEmitSubscriptionText(await resp.text())&&actId!==DEFAULT_SUB_ACT)"
-                + "      window.__museSubActionId=actId;"
+                + "    var tried={};"
+                + "    async function run(id){if(!id||tried[id])return false;tried[id]=1;return await tryProbeWithAction(id);}"
+                + "    var first=window.__museSubActionId||cachedAction||DEFAULT_SUB_ACT;if(await run(first))return;"
+                + "    var disc=await discoverSubActionId(origFetch||window.fetch,first);"
+                + "    if(await run(disc))return;"
+                + "    if(!await run(DEFAULT_SUB_ACT))scrapeVisibleUsageDom();"
                 + "  }catch(e){}finally{probeInFlight=false;}"
                 + "}";
     }
@@ -215,6 +284,10 @@ public final class MergedPoolBridgeHelper {
 
     /** One read-only subscription request in the selected account's own WebView. */
     static String buildRailQuotaProbeScript(String token) {
+        return buildRailQuotaProbeScript(token, "");
+    }
+
+    static String buildRailQuotaProbeScript(String token, String cachedActionId) {
         return "(function(){'use strict';"
                 + "if(location.origin!=='https://muse.ai'||document.hidden)return;"
                 + "var active=true,paused=false,probeInFlight=false,lastProbeAt=0,origFetch=null;"
@@ -222,12 +295,16 @@ public final class MergedPoolBridgeHelper {
                 + "function emit(data){window.MusePool.onPoolEvent(JSON.stringify({"
                 + "__musePool:true,type:'RAIL_WEEKLY_QUOTA',token:" + JSONObject.quote(token) + ","
                 + "weeklyPercentUsed:data.weeklyPercentUsed,weeklyQuotaStatus:data.weeklyQuotaStatus,"
-                + "weeklyResetAtMs:data.weeklyResetAtMs}));}"
-                + subscriptionProbeFunctions()
+                + "weeklyResetAtMs:data.weeklyResetAtMs,actionId:data.actionId}));}"
+                + subscriptionProbeFunctions(cachedActionId)
                 + "probeQuota(true);})();";
     }
 
     public static String buildStartBridgeScript(String poolId, String poolName, long accountId) {
+        return buildStartBridgeScript(poolId, poolName, accountId, "");
+    }
+
+    static String buildStartBridgeScript(String poolId, String poolName, long accountId, String cachedActionId) {
         String jsPoolId = JSONObject.quote(poolId == null ? "" : poolId);
         String jsPoolName = JSONObject.quote(poolName == null ? "" : poolName);
         return "(function(){"
@@ -263,7 +340,7 @@ public final class MergedPoolBridgeHelper {
                 + "function readComposerDraft(){try{var boxes=document.querySelectorAll('textarea,[contenteditable=\"true\"][role=\"textbox\"],[contenteditable=\"true\"]');for(var b=boxes.length-1;b>=0;b--){var r=boxes[b].getBoundingClientRect();if(r&&r.width>10&&r.height>10){return ((boxes[b].tagName==='TEXTAREA'?boxes[b].value:boxes[b].textContent)||'').trim();}}}catch(e){}return '';}"
                 + "function isSendBtn(b){if(!b)return false;var aria=(b.getAttribute('aria-label')||'').trim();var sig=[aria,b.getAttribute('title'),b.getAttribute('data-testid'),b.innerText].join(' ').trim();if(/(语音|附加|返回|停止|voice|attach|back|upload|mic|stop)/i.test(sig))return false;return /^(发送|提交|send|submit)$/i.test(aria)||/(发送消息|发送提示|\\bsend\\b)/i.test(sig);}"
                 + "function triggerSendNow(){try{var btns=Array.prototype.slice.call(document.querySelectorAll('button,[role=\"button\"],input[type=\"submit\"]'));for(var j=btns.length-1;j>=0;j--){var b=btns[j];var r=b.getBoundingClientRect();if(!r||r.width<10||r.height<10)continue;if(isSendBtn(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true'){bypassGuardOnce=true;b.click();setTimeout(function(){bypassGuardOnce=false;},600);return true;}}}catch(e){}return false;}"
-                + subscriptionProbeFunctions()
+                + subscriptionProbeFunctions(cachedActionId)
                 + "function onKeyDownCapture(e){"
                 + "  if(!active||!e)return;"
                 + "  if(e.isComposing||e.key!=='Enter'||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey)return;"
@@ -899,6 +976,8 @@ public final class MergedPoolBridgeHelper {
             ev.streamedCount = root.optInt("streamedCount", 0);
             ev.weeklyPercentUsed = root.optInt("weeklyPercentUsed", -1);
             ev.weeklyQuotaStatus = root.optString("weeklyQuotaStatus", "");
+            ev.subscriptionActionId = root.optString("actionId", "");
+            ev.displayOnly = root.optBoolean("displayOnly", false);
             ev.weeklyResetAtMs = root.optLong("weeklyResetAtMs", 0L);
             ev.topupBalance = root.optLong("topupBalance", -1L);
             ev.topupTotal = root.optLong("topupTotal", -1L);

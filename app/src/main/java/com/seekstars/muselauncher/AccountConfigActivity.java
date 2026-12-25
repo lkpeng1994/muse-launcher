@@ -142,6 +142,21 @@ public class AccountConfigActivity extends AppCompatActivity {
             updateTile();
         });
         findViewById(R.id.cfgShortcut).setOnClickListener(v -> createShortcut());
+        View syncOnlineBtn = findViewById(R.id.cfgSyncOnline);
+        if (syncOnlineBtn != null) {
+            if (isPoolMode) {
+                syncOnlineBtn.setVisibility(View.GONE);
+            } else {
+                syncOnlineBtn.setOnClickListener(v -> {
+                    if (persist()) {
+                        setResult(RESULT_OK, new Intent()
+                                .putExtra("account_id", account.id)
+                                .putExtra("sync_online_profile", true));
+                        finish();
+                    }
+                });
+            }
+        }
 
         if (isPoolMode) {
             Account activeMember = store.findById(pool.activeAccountId);

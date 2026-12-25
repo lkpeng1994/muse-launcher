@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases"><img src="https://img.shields.io/badge/Release-v1.6.0-blue" alt="Release v1.6.0"></a>
+  <a href="../../releases">Releases</a>
   <img src="https://img.shields.io/badge/Android-10%2B-green" alt="Android 10+">
   <img src="https://img.shields.io/badge/System%20WebView-115%2B-orange" alt="System WebView 115+">
   <img src="https://img.shields.io/badge/Language-%E4%B8%AD%E6%96%87%20%7C%20English-purple" alt="Bilingual">
@@ -55,8 +55,12 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 | 🎙️ 语音通话 | 使用依赖 WebRTC 的通话前，请在全局设置中关闭「禁用 WebRTC」并允许麦克风权限。 |
 | ⛶ 全屏沉浸与视频全屏 | 隐藏侧栏全屏浏览（左缘右滑或返回键唤回），并支持网页视频真全屏播放 |
 | ⬇️ 媒体下载与自定义目录 | 支持 `blob:` / `data:` / `http(s):` 流式分块下载；默认自动归档到相册（`Pictures/Muse`、`Movies/Muse`）或 `Download/Muse`，支持自定义下载目录、实时进度/取消悬浮卡及长按图片保存 |
-| 🔄 应用内一键在线更新 | 直接对接 GitHub Releases（自动复用账号代理），24 小时静默检查或手动检查，支持应用内流式下载、`.sha256` 完整性校验与自动拉起安装 |
-| ⚙️ 统一全局设置 | 集中管理外观主题、界面语言、自动审批分级、主任务面板、默认下载目录与版本更新，精简抽屉底部功能区布局 |
+| 🌐 网络恢复与重连 | 网络恢复后唤醒当前页面。点击账号菜单「重新连接」可单独重建页面，保留本机登录信息，未发送的草稿可能丢失。 |
+| 🔔 系统通知提醒 | 全局设置中开启并允许通知。已打开的账号可提醒新消息、任务完成和待审批，点击通知可切换账号。账号页面被回收或应用被终止后不再监听。 |
+| 🖼️ 在线同步 | 在账号菜单选择「同步头像与名称」，用网页上的角色资料更新本地头像和名称。 |
+| 💤 启动待机 | 在全局设置中关闭「启动时自动加载账号」，下次冷启动可手动选号。快捷方式和通知仍可直接进入目标账号。 |
+| ↩️ 全屏返回 | 全屏浏览时优先返回网页上一页，无法继续后退时再退出全屏。 |
+| ⚙️ 统一全局设置 | 集中管理外观主题、界面语言、自动审批分级、主任务面板、默认下载目录与系统通知，精简抽屉底部功能区布局 |
 | 🤖 4 档自动审批助手 | 默认关闭，支持 L0–L3 分级控制（含切号同步与全后台保活），优先永久允许，兼容动作动词权限卡与历史记录隔离 |
 | 📋 跨账号主任务面板 | 全局设置内可选开启（默认关闭），实时汇总各账号待审核 / 进行中 / 已完成对话，点击直达对应会话并自动移除 |
 | ⚡ 切换账号与后台恢复 | 按设备内存保留最近打开的 2～10 个页面，切回已加载的账号直接显示原页面。回到前台并获得焦点后，启动器会向当前 Muse 页面发送活动信号，尝试恢复消息和任务更新。后台 3 分钟后检查内存，普通设备内存充足时继续保留页面。系统内存紧张时优先释放非当前页面。 |
@@ -72,7 +76,7 @@ Muse Launcher 用 AndroidX WebView 的 **Multi-Profile** 能力，给每个账�
 
 ### 📦 安装
 
-1. 前往 [**Releases**](../../releases) 页面下载最新 `MuseLauncher-v1.6.0.apk`；
+1. 前往 [**Releases**](../../releases) 页面下载最新 APK；
 2. 直接安装（需允许「安装未知来源应用」）；
 3. 系统要求：
    - Android 10（API 29）及以上；
@@ -107,7 +111,7 @@ socks5://127.0.0.1:1080
 ### 🤖 adb 自动化接口（仅 Debug 构建生效）
 
 ```bash
-adb shell am start -n com.seekstars.muselauncher/.MainActivity \
+adb shell am start -n com.seekstars.muselauncher.quota/com.seekstars.muselauncher.MainActivity \
   --el open_config 3 \
   --es proxy_preset 'http://user:pass@1.2.3.4:3129' \
   --ez proxy_save true
@@ -115,7 +119,7 @@ adb shell am start -n com.seekstars.muselauncher/.MainActivity \
 
 常用参数：`--ez show_drawer true`、`--el start_account <id>`、`--ez fullscreen true/false`、`--ez dark_theme true/false`、`--el open_config <id>`、`--es proxy_preset '<url>'`、`--ez proxy_autotest true`、`--ez proxy_save true`、`--es search_query '<kw>'`、`--ez add_account true`、`--el del_account <id>`、`--ez dump_auth true`。
 
-### 额度版（可与原版并装）
+### 账号分组与周额度
 
 从 1.7.1 起，覆盖升级时保留已有分组及成员，未设置模式的旧组和新组都默认使用普通分组。打开账号菜单，点击分组右侧的「⋯」选择「切换为智能号池」或「切换为普通分组」。各组独立保存，切换模式无需解散或重新添加账号。
 
@@ -133,9 +137,9 @@ Muse 聊天页左上角的圆圈只显示当前账号的剩余周额度。例如
 
 倒计时根据 Muse 返回的重置时间计算。退出登录、删除账号或到达重置时间后，旧数据不再显示。如果没有已知的重置时间，只显示额度圈，缓存最多保留 7 天。
 
-使用 `./gradlew -PsideBySide=true assembleRelease` 构建独立包 `com.seekstars.muselauncher.quota`。从 1.7.0 起，两版的桌面名称均为「muse多开器」。并装时可通过包名区分，额度版以 `.quota` 结尾，不会覆盖原版，也不会下载原版更新。
+### 备份与恢复
 
-先在原版「全局设置 → 账号备份 → 导出」保存 JSON，首次打开额度版时选「选择备份文件」，核对数量后导入；也可跳过，稍后在设置中导入。登录会话不跨应用迁移，额度版的每个账号需要重新登录；原版登录不受影响。
+在「全局设置 → 账号备份」导出 JSON，首次启动时选择备份文件，也可稍后在全局设置中导入。备份只包含账号配置，不含登录会话。
 
 ### 🛠️ 本地构建
 
@@ -175,13 +179,13 @@ Muse 聊天页左上角的圆圈只显示当前账号的剩余周额度。例如
 | 🟢 Session Status Indicator | Detects active `muse.ai` login sessions via `hatch_sess` cookie without false positives |
 | 🖼️ Custom Avatars & Home Shortcuts | 1–2 chars / Emoji or PNG / JPG / WebP / SVG avatars; pin direct-to-fullscreen home screen shortcuts per account |
 | 🌗 Dark / Light Theme Sync | One-tap toggle synced in real time with `muse.ai` web pages |
-| ⚙️ Unified Global Settings | Centralized settings for theme, language, 4-level Auto-Approve Assistant (L0–L3), optional cross-account Task Board, download folder, and in-app GitHub Releases updater |
+| ⚙️ Unified Global Settings | Centralized settings for theme, language, 4-level Auto-Approve Assistant (L0–L3), optional cross-account Task Board, download folder, startup behavior and notifications |
 | ⬇️ Media Downloads & Floating Return | Streamed downloads (`blob:` / `data:` / `http(s):`) to Gallery or custom folder, long-press image save, and floating "Back to Muse" button on external links |
 | ⚡ Account switching and resume | Keep 2–10 recently opened pages based on device memory. After 3 minutes in the background, keep inactive pages unless the device is low on memory or classified as low-RAM. Reopen the original Muse conversation when possible after eviction. |
 
 ### 📦 Installation
 
-1. Download the latest `MuseLauncher-v1.6.0.apk` from [**Releases**](../../releases).
+1. Download the latest APK from [**Releases**](../../releases).
 2. Install the APK (enable "Install unknown apps" if prompted).
 3. Requirements:
    - Android 10 (API 29) or higher

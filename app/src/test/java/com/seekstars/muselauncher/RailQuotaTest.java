@@ -21,6 +21,14 @@ public class RailQuotaTest {
         return MergedPoolBridgeHelper.remainingWeeklyQuota(used, status, 200, 100);
     }
 
+    @Test public void settingsFallbackIsDisplayOnlyAndCannotAuthorizeHandoff() {
+        MergedPoolBridgeHelper.ParsedPoolEvent event = MergedPoolBridgeHelper.parsePoolEvent(
+                "{'__musePool':true,'type':'QUOTA_STATUS','displayOnly':true,'weeklyPercentUsed':32}");
+        assertNotNull(event);
+        assertTrue(event.displayOnly);
+        assertEquals(68, remaining(event.weeklyPercentUsed, event.weeklyQuotaStatus));
+    }
+
     @Test public void standaloneProbeDoesNotInstallPoolBehavior() {
         String script = MergedPoolBridgeHelper.buildRailQuotaProbeScript("123");
         assertTrue(script.contains("RAIL_WEEKLY_QUOTA"));

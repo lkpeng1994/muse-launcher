@@ -117,6 +117,7 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -224,6 +225,23 @@ public class MainActivity extends AppCompatActivity {
     private TextView globalSettingsTitle;
     private TextView globalSettingsBadge;
     private int autoApproveLevel;
+    private static final int REQ_POST_NOTIFICATIONS = 10008;
+    private WebView profileSyncPage;
+    private String profileSyncRequest;
+    private boolean profileSyncStarted;
+    private final Runnable profileSyncTimeout = () -> {
+        if (profileSyncPage != null) {
+            cancelProfileSync();
+            toast(getString(R.string.toast_profile_sync_empty));
+        }
+    };
+    private boolean standby;
+    private boolean systemNotificationsEnabled;
+    private boolean notificationsActive;
+    private String notifyIntentToken;
+    private Runnable refreshNotifyCardUi;
+    private final NotificationProbeHelper.NotificationThrottle notifyThrottle =
+            new NotificationProbeHelper.NotificationThrottle();
     private Dialog globalSettingsDialog;
     private View updateBadgeDot;
     private TextView updateVersionSub;
@@ -368,7 +386,14 @@ public class MainActivity extends AppCompatActivity {
     private Context cachedThemedContext;
     private boolean timersPaused;
     private WebView pendingWake;
-    private final Runnable wakeAfterBackground = this::wakeVisibleMusePage;
+    private final Runnable wakeCurrentPage = this::wakeVisibleMusePage;
+    private final Set<Long> recentChatIds = new LinkedHashSet<>();
+    private final Runnable chatKeepAlive = () -> updateRecentChats(true);
+    private static final long CHAT_KEEP_ALIVE_MS = 30_000L;
+    private static final int MAX_RECENT_CHATS = 2;
+    private int wakeGeneration;
+    private int wakeAttempts;
+    private boolean wakeSent;
     private boolean inBackground;
     private boolean delayedEvictPending;
     private long lastLoggedProbeAt;
@@ -409,6 +434,8 @@ public class MainActivity extends AppCompatActivity {
      *  改为主线程分块（每块 20 个账号，块间让出一帧），账号多时不阻塞 UI，脏标记合并请求 */
     private static final int PROBE_CHUNK = 20;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final NetworkRecovery networkRecovery = new NetworkRecovery(mainHandler, this::recoverCurrentNetwork);
+    private long connectionGeneration;
     private final java.util.concurrent.atomic.AtomicBoolean probeRunning =
             new java.util.concurrent.atomic.AtomicBoolean(false);
     private final java.util.concurrent.atomic.AtomicBoolean probeDirty =
@@ -439,6 +466,15 @@ public class MainActivity extends AppCompatActivity {
         }
 
         setContentView(R.layout.activity_main);
+        networkRecovery.start(getSystemService(android.net.ConnectivityManager.class));
+        systemNotificationsEnabled = store.isSystemNotificationsEnabled();
+        notifyIntentToken = store.getOrCreateNotifyIntentToken();
+        syncNotificationState();
+        getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                handleBackNavigation();
+            }
+        });
         if (savedInstanceState != null) {
             if (savedInstanceState.getLong("manualMember", -1L) == store.getCurrentId()) {
                 manualMemberId = store.getCurrentId();
@@ -576,7 +612,7 @@ public class MainActivity extends AppCompatActivity {
         refreshDownloadDirUi();
         refreshUpdateCardUi();
         // 冷启动满 24 小时延迟 3.5 秒静默检查一次更新，避免与首屏网页加载争抢带宽
-        if (!BuildConfig.SIDE_BY_SIDE) {
+        if (BuildConfig.IN_APP_UPDATES) {
             mainHandler.postDelayed(() -> {
                 if (!isFinishing() && !isDestroyed() && store != null
                         && AppUpdateHelper.shouldAutoCheck(store.getLastUpdateCheckAt(), System.currentTimeMillis())) {
@@ -591,7 +627,10 @@ public class MainActivity extends AppCompatActivity {
         btnDrawerThemeToggle.setOnClickListener(v -> setDarkTheme(!darkTheme, true));
         btnRailAdd.setOnClickListener(v -> addAccount());
         btnAddAccount.setOnClickListener(v -> addAccount());
-        findViewById(R.id.btnEmptyAdd).setOnClickListener(v -> addAccount());
+        findViewById(R.id.btnEmptyAdd).setOnClickListener(v -> {
+            if (standby) drawerLayout.openDrawer(drawerContent);
+            else addAccount();
+        });
         btnFullscreen.setOnClickListener(v -> enterFullscreen());
         setupBackToMuseButton();
         taskBoardEnabled = store.isTaskBoardEnabled();
@@ -657,7 +696,10 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onDrawerClosed(@NonNull View drawerView) {
-                if (drawerView == drawerContent) mainHandler.removeCallbacks(drawerQuotaTick);
+                if (drawerView == drawerContent) {
+                    mainHandler.removeCallbacks(drawerQuotaTick);
+                    scheduleForegroundWake();
+                }
             }
         });
         applyThemeToNativeUi();
@@ -711,9 +753,15 @@ public class MainActivity extends AppCompatActivity {
 
         Intent launchIntent = getIntent();
         boolean shortcutIntent = ShortcutsHelper.isShortcutIntent(launchIntent);
-        boolean viaShortcut = savedInstanceState == null && handleShortcutIntent(launchIntent);
-
-        if (!viaShortcut) {
+        boolean viaNotification = savedInstanceState == null && handleNotificationIntent(launchIntent);
+        boolean viaShortcut = !viaNotification && savedInstanceState == null && handleShortcutIntent(launchIntent);
+        standby = !viaShortcut && !viaNotification && !store.all().isEmpty()
+                && (savedInstanceState == null ? !store.isAutoLoadOnStartup() : savedInstanceState.getBoolean("standby"));
+        if (standby) {
+            renderAccounts();
+            refreshMergedPoolBar();
+            hideSplash();
+        } else if (!viaShortcut && !viaNotification) {
             Long cur = store.getCurrentId();
             if (cur == null || cur < 0 || store.findById(cur) == null) {
                 if (store.all().isEmpty()) {
@@ -727,14 +775,14 @@ public class MainActivity extends AppCompatActivity {
         }
 
         // 恢复上次的全屏状态；调试 extra 优先
-        if (store.isFullscreen()) enterFullscreen();
+        if (!standby && store.isFullscreen()) enterFullscreen();
 
         // 调试入口：am start --ez show_drawer true / --el start_account <id> / --ez fullscreen true
-        if (savedInstanceState == null && launchIntent != null && !shortcutIntent)
+        if (savedInstanceState == null && launchIntent != null && !shortcutIntent && !viaNotification)
             handleLaunchExtras(launchIntent);
         if (shortcutIntent) consumeShortcutIntent(launchIntent);
-        if (BuildConfig.SIDE_BY_SIDE && !shortcutIntent && savedInstanceState == null
-                && store.all().isEmpty()) offerSideBySideImport();
+        if (!shortcutIntent && savedInstanceState == null
+                && store.all().isEmpty()) offerBackupImport();
     }
 
     @Override
@@ -743,6 +791,7 @@ public class MainActivity extends AppCompatActivity {
         setIntent(launchIntent);
         if (store == null || drawerLayout == null) return;
         if (store.reloadIfChanged()) renderAccounts();
+        if (handleNotificationIntent(launchIntent)) return;
         boolean shortcutIntent = ShortcutsHelper.isShortcutIntent(launchIntent);
         if (shortcutIntent) {
             handleShortcutIntent(launchIntent);
@@ -760,6 +809,25 @@ public class MainActivity extends AppCompatActivity {
         consumed.removeExtra(ShortcutsHelper.EXTRA_TOKEN);
         consumed.setAction(Intent.ACTION_MAIN);
         setIntent(consumed);
+    }
+
+    private boolean handleNotificationIntent(Intent intent) {
+        if (!MuseNotificationManager.isNotificationIntent(intent, notifyIntentToken)) return false;
+        long id = intent.getLongExtra(MuseNotificationManager.EXTRA_NOTIFY_ACCOUNT_ID, -1L);
+        String url = MuseUrlHelper.resumableChat(intent.getStringExtra(MuseNotificationManager.EXTRA_NOTIFY_CHAT_URL));
+        Intent consumed = new Intent(intent);
+        consumed.removeExtra(MuseNotificationManager.EXTRA_NOTIFY_ACCOUNT_ID);
+        consumed.removeExtra(MuseNotificationManager.EXTRA_NOTIFY_CHAT_URL);
+        consumed.removeExtra(MuseNotificationManager.EXTRA_NOTIFY_TOKEN);
+        setIntent(consumed);
+        if (store.findById(id) == null) return false;
+        boolean cold = !webViews.snapshot().containsKey(id);
+        if (cold && url != null) rememberChat(id, url);
+        if (!selectAccount(id, false)) return false;
+        if (!cold && url != null && !url.equals(MuseUrlHelper.resumableChat(currentWebView.getUrl()))) {
+            currentWebView.loadUrl(url);
+        }
+        return true;
     }
 
     private boolean handleShortcutIntent(Intent i) {
@@ -813,7 +881,7 @@ public class MainActivity extends AppCompatActivity {
                 openConfig(cfgId, cmd.proxyPreset, cmd.proxyAutoTest, cmd.proxySave);
             }
         }
-        if (!BuildConfig.SIDE_BY_SIDE && launchIntent != null && launchIntent.getBooleanExtra("preview_update_dialog", false)) {
+        if (BuildConfig.IN_APP_UPDATES && launchIntent != null && launchIntent.getBooleanExtra("preview_update_dialog", false)) {
             AppUpdateHelper.ReleaseInfo sample = new AppUpdateHelper.ReleaseInfo(
                     "v1.4", "1.4", "Muse Launcher v1.4",
                     "• 新增：应用内一键检查更新与代理下载安装\n• 新增：可配置自定义下载目录与悬浮实时进度卡\n• 新增：长按图片保存、顶部渐变加载条与视频真全屏\n• 优化：后台延迟回收与 R8 精简（安装包缩至 1.4 MB）",
@@ -943,7 +1011,7 @@ public class MainActivity extends AppCompatActivity {
         TextView gsDownloadPath = content.findViewById(R.id.gsDownloadPath);
         TextView gsBtnResetDir = content.findViewById(R.id.gsBtnResetDir);
         TextView gsBtnPickDir = content.findViewById(R.id.gsBtnPickDir);
-        if (BuildConfig.SIDE_BY_SIDE) content.findViewById(R.id.gsCardUpdate).setVisibility(View.GONE);
+        if (!BuildConfig.IN_APP_UPDATES) content.findViewById(R.id.gsCardUpdate).setVisibility(View.GONE);
         TextView gsUpdateSub = content.findViewById(R.id.gsUpdateSub);
         TextView gsBtnCheckUpdate = content.findViewById(R.id.gsBtnCheckUpdate);
         TextView gsBtnClose = content.findViewById(R.id.gsBtnClose);
@@ -1000,6 +1068,95 @@ public class MainActivity extends AppCompatActivity {
             // 已加载的文档可能保留原构造器或活动连接。重建全部页面，保留账号 Profile。
             dialog.dismiss();
             recreate();
+        });
+
+        // 启动时自动加载账号（Issue #6）
+        TextView gsAutoLoadSub = content.findViewById(R.id.gsAutoLoadSub);
+        TextView gsBtnAutoLoad = content.findViewById(R.id.gsBtnAutoLoad);
+        Runnable refreshAutoLoadCard = () -> {
+            Context cardCtx = themedContext();
+            boolean enabled = store.isAutoLoadOnStartup();
+            if (gsAutoLoadSub != null) {
+                gsAutoLoadSub.setText(enabled ? R.string.gs_auto_load_sub_on : R.string.gs_auto_load_sub_off);
+            }
+            if (gsBtnAutoLoad != null) {
+                gsBtnAutoLoad.setText(enabled ? R.string.gs_state_on : R.string.gs_state_off);
+                gsBtnAutoLoad.setBackground(ContextCompat.getDrawable(cardCtx,
+                        enabled ? R.drawable.bg_blue_btn : R.drawable.bg_editbtn));
+                gsBtnAutoLoad.setTextColor(enabled ? 0xFFFFFFFF
+                        : ContextCompat.getColor(cardCtx, R.color.btn_gray_text));
+            }
+        };
+        refreshAutoLoadCard.run();
+        if (gsBtnAutoLoad != null) {
+            gsBtnAutoLoad.setOnClickListener(v -> {
+                store.setAutoLoadOnStartup(!store.isAutoLoadOnStartup());
+                refreshAutoLoadCard.run();
+            });
+        }
+        // 系统通知提醒（适配 Android 13+ POST_NOTIFICATIONS，标注账号名并支持点击直达）
+        TextView gsNotifySub = content.findViewById(R.id.gsNotifySub);
+        TextView gsBtnNotifyTest = content.findViewById(R.id.gsBtnNotifyTest);
+        TextView gsBtnNotifications = content.findViewById(R.id.gsBtnNotifications);
+        Runnable refreshNotifyCard = () -> {
+            Context cardCtx = themedContext();
+            int grayText = ContextCompat.getColor(cardCtx, R.color.btn_gray_text);
+            boolean sysAllowed = MuseNotificationManager.areSystemNotificationsEnabled(this);
+            boolean effectiveOn = systemNotificationsEnabled && sysAllowed;
+            if (gsNotifySub != null) {
+                if (effectiveOn) {
+                    gsNotifySub.setText(R.string.gs_notify_sub_on);
+                } else if (systemNotificationsEnabled && !sysAllowed) {
+                    gsNotifySub.setText(R.string.gs_notify_sub_denied);
+                } else {
+                    gsNotifySub.setText(R.string.gs_notify_sub_off);
+                }
+            }
+            if (gsBtnNotifications != null) {
+                gsBtnNotifications.setText(effectiveOn ? R.string.gs_state_on : R.string.gs_state_off);
+                gsBtnNotifications.setBackground(ContextCompat.getDrawable(cardCtx,
+                        effectiveOn ? R.drawable.bg_blue_btn : R.drawable.bg_editbtn));
+                gsBtnNotifications.setTextColor(effectiveOn ? 0xFFFFFFFF : grayText);
+            }
+            if (gsBtnNotifyTest != null) {
+                gsBtnNotifyTest.setVisibility(effectiveOn ? View.VISIBLE : View.GONE);
+            }
+        };
+        refreshNotifyCard.run();
+        if (gsBtnNotifications != null) {
+            gsBtnNotifications.setOnClickListener(v -> {
+                boolean sysAllowed = MuseNotificationManager.areSystemNotificationsEnabled(this);
+                if (systemNotificationsEnabled && sysAllowed) {
+                    setSystemNotificationsEnabled(false);
+                    refreshNotifyCard.run();
+                    return;
+                }
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+                        && !MuseNotificationManager.hasPostPermission(this)) {
+                    ActivityCompat.requestPermissions(
+                            this,
+                            new String[] { Manifest.permission.POST_NOTIFICATIONS },
+                            REQ_POST_NOTIFICATIONS);
+                    return;
+                }
+                if (!MuseNotificationManager.areSystemNotificationsEnabled(this)) {
+                    showNotificationPermissionSettingsDialog();
+                    return;
+                }
+                setSystemNotificationsEnabled(true);
+                refreshNotifyCard.run();
+            });
+        }
+        if (gsBtnNotifyTest != null) {
+            gsBtnNotifyTest.setOnClickListener(v -> sendTestSystemNotification());
+        }
+
+        refreshNotifyCardUi = refreshNotifyCard;
+        dialog.setOnDismissListener(d -> {
+            if (globalSettingsDialog == dialog) {
+                globalSettingsDialog = null;
+                refreshNotifyCardUi = null;
+            }
         });
 
         // 同步自动审批分级
@@ -1180,9 +1337,232 @@ public class MainActivity extends AppCompatActivity {
         dialog.show();
     }
 
+    private void setSystemNotificationsEnabled(boolean enabled) {
+        systemNotificationsEnabled = enabled;
+        store.setSystemNotificationsEnabled(enabled);
+        syncNotificationState();
+        toast(getString(enabled ? R.string.toast_notify_on : R.string.toast_notify_off));
+    }
+
+    private void syncNotificationState() {
+        boolean active = systemNotificationsEnabled && MuseNotificationManager.areSystemNotificationsEnabled(this);
+        if (active == notificationsActive) return;
+        notificationsActive = active;
+        if (active) {
+            MuseNotificationManager.ensureChannels(this);
+        } else {
+            for (Account account : store.all()) MuseNotificationManager.cancelForAccount(this, account.id);
+        }
+        String js = NotificationProbeHelper.buildSyncScript(active)
+                + TaskProbeHelper.buildSyncScript(active || taskBoardEnabled);
+        for (Map.Entry<Long, WebView> entry : webViews.snapshot().entrySet()) {
+            WebView page = entry.getValue();
+            if (page != currentWebView) applyInactiveState(entry.getKey(), page);
+            if (MuseUrlHelper.isMusePage(page.getUrl())) page.evaluateJavascript(js, null);
+        }
+        refreshGlobalSettingsBadgeUi();
+    }
+
+    private void showNotificationPermissionSettingsDialog() {
+        new AlertDialog.Builder(this,
+                darkTheme ? androidx.appcompat.R.style.Theme_AppCompat_Dialog_Alert
+                        : androidx.appcompat.R.style.Theme_AppCompat_Light_Dialog_Alert)
+                .setTitle(R.string.notify_perm_denied_title)
+                .setMessage(R.string.notify_perm_denied_msg)
+                .setNegativeButton(R.string.btn_cancel, null)
+                .setPositiveButton(R.string.notify_perm_open_settings,
+                        (d, w) -> MuseNotificationManager.openAppNotificationSettings(this))
+                .show();
+    }
+
+    private void sendTestSystemNotification() {
+        if (!MuseNotificationManager.areSystemNotificationsEnabled(this)) {
+            showNotificationPermissionSettingsDialog();
+            return;
+        }
+        long targetId = store.getCurrentId();
+        Account target = targetId > 0L ? store.findById(targetId) : null;
+        if (target == null) {
+            for (Account a : store.all()) {
+                if (a != null) {
+                    target = a;
+                    break;
+                }
+            }
+        }
+        if (target == null) {
+            toast(getString(R.string.empty_title));
+            return;
+        }
+        long accId = target.id;
+        String name = target.name;
+        boolean ok = MuseNotificationManager.postAccountNotification(
+                this,
+                accId,
+                MuseNotificationManager.CHANNEL_MESSAGES,
+                getString(R.string.notify_test_title_fmt, name),
+                getString(R.string.notify_test_body),
+                "",
+                notifyIntentToken);
+        if (ok) {
+            toast(getString(R.string.toast_notify_test_sent));
+        } else {
+            showNotificationPermissionSettingsDialog();
+        }
+    }
+
+    private void maybeNotifyAccountEvent(long accountId, String category, String channelId,
+                                         String title, String body, String chatUrl, String fingerprint) {
+        if (!NotificationProbeHelper.shouldNotify(
+                notificationsActive, inBackground, accountId, store.getCurrentId())) {
+            return;
+        }
+        if (!MuseNotificationManager.areSystemNotificationsEnabled(this)) return;
+        if (!notifyThrottle.tryAcquire(accountId, category, fingerprint, System.currentTimeMillis())) {
+            return;
+        }
+        MuseNotificationManager.postAccountNotification(
+                this, accountId, channelId, title, body, chatUrl, notifyIntentToken);
+    }
+
+    private void maybeNotifyTaskEvent(long accountId, TaskBoardStore.ParsedTaskEvent ev) {
+        if (ev == null) return;
+        Account a = store != null ? store.findById(accountId) : null;
+        String name = a != null ? a.name : ("Muse " + accountId);
+        if ("completed".equals(ev.type)) {
+            String body = (ev.title != null && !ev.title.isEmpty())
+                    ? ev.title
+                    : ((ev.summary != null && !ev.summary.isEmpty())
+                    ? ev.summary : getString(R.string.notify_body_task_done_default));
+            maybeNotifyAccountEvent(
+                    accountId,
+                    NotificationProbeHelper.TYPE_TASK_DONE,
+                    MuseNotificationManager.CHANNEL_TASKS,
+                    getString(R.string.notify_title_task_done_fmt, name),
+                    body,
+                    ev.url,
+                    "done:" + body);
+        } else if ("review".equals(ev.type) && autoApproveLevel < AutoApproveHelper.LEVEL_MULTI_ACCOUNT) {
+            String body = (ev.summary != null && !ev.summary.isEmpty())
+                    ? ev.summary
+                    : ((ev.title != null && !ev.title.isEmpty())
+                    ? ev.title : getString(R.string.notify_body_approval_default));
+            maybeNotifyAccountEvent(
+                    accountId,
+                    NotificationProbeHelper.TYPE_APPROVAL,
+                    MuseNotificationManager.CHANNEL_APPROVALS,
+                    getString(R.string.notify_title_approval_fmt, name),
+                    body,
+                    ev.url,
+                    "review:" + body);
+        }
+    }
+
+    private void handleNotifyProbeEvent(long accountId, NotificationProbeHelper.ParsedNotifyEvent ev) {
+        if (ev == null) return;
+        Account a = store != null ? store.findById(accountId) : null;
+        String name = a != null ? a.name : ("Muse " + accountId);
+        if (NotificationProbeHelper.TYPE_APPROVAL.equals(ev.type)) {
+            if (autoApproveLevel >= AutoApproveHelper.LEVEL_MULTI_ACCOUNT) {
+                return;
+            }
+            String body = !ev.summary.isEmpty() ? ev.summary
+                    : (!ev.title.isEmpty() ? ev.title : getString(R.string.notify_body_approval_default));
+            maybeNotifyAccountEvent(
+                    accountId,
+                    NotificationProbeHelper.TYPE_APPROVAL,
+                    MuseNotificationManager.CHANNEL_APPROVALS,
+                    getString(R.string.notify_title_approval_fmt, name),
+                    body,
+                    ev.url,
+                    "ap:" + body);
+        } else if (NotificationProbeHelper.TYPE_MESSAGE.equals(ev.type)) {
+            String body = !ev.summary.isEmpty()
+                    ? ev.summary
+                    : getString(R.string.notify_body_message_unread_fmt, Math.max(1, ev.count));
+            maybeNotifyAccountEvent(
+                    accountId,
+                    NotificationProbeHelper.TYPE_MESSAGE,
+                    MuseNotificationManager.CHANNEL_MESSAGES,
+                    getString(R.string.notify_title_message_fmt, name),
+                    body,
+                    ev.url,
+                    "msg:" + body);
+        }
+    }
+
     private boolean shouldKeepInactiveWebViewAlive(long accountId) {
-        return autoApproveLevel >= AutoApproveHelper.LEVEL_MULTI_ACCOUNT
+        Account current = store.findById(store.getCurrentId());
+        Account other = store.findById(accountId);
+        // A different route must not be resumed just to listen for notifications.
+        return (notificationsActive && current != null && other != null
+                && java.util.Objects.equals(current.proxy, other.proxy))
+                || (uiResumed && recentChatIds.contains(accountId))
+                || autoApproveLevel >= AutoApproveHelper.LEVEL_MULTI_ACCOUNT
                 || (taskBoardEnabled && taskBoard.hasRunningTask(accountId));
+    }
+
+    private void applyInactiveState(long id, WebView page) {
+        boolean keepAlive = shouldKeepInactiveWebViewAlive(id);
+        page.setVisibility(keepAlive ? View.INVISIBLE : View.GONE);
+        if (keepAlive) page.onResume();
+        else page.onPause();
+    }
+
+    private boolean canKeepChat(long id, WebView page) {
+        Account account = store.findById(id);
+        Account current = store.findById(store.getCurrentId());
+        // ProxyController is shared by all profiles. Don't prompt a reconnect on another route.
+        return current != null && account != null && account.logged && current.id != id
+                && java.util.Objects.equals(account.proxy, current.proxy)
+                && page != null && page != currentWebView && MuseUrlHelper.isChatPage(page.getUrl())
+                && !webErrored.get((int) id, false);
+    }
+
+    private void scheduleChatKeepAlive() {
+        if (!uiResumed || recentChatIds.isEmpty() || isFinishing() || isDestroyed()) {
+            mainHandler.removeCallbacks(chatKeepAlive);
+        } else if (!mainHandler.hasCallbacks(chatKeepAlive)) {
+            mainHandler.postDelayed(chatKeepAlive, CHAT_KEEP_ALIVE_MS);
+        }
+    }
+
+    private void updateRecentChats(boolean pulse) {
+        if (recentChatIds.isEmpty() || isDestroyed() || isFinishing()) return;
+        // A smart-pool preload can temporarily change the process-wide proxy.
+        long route = ProxyHelper.getLastAppliedAccountId();
+        boolean ready = uiResumed && currentWebView != null && (route < 0 || route == store.getCurrentId());
+        Map<Long, WebView> pages = webViews.snapshot(); // get(id) would change LRU order
+        for (long id : new ArrayList<>(recentChatIds)) {
+            WebView page = pages.get(id);
+            boolean eligible = canKeepChat(id, page);
+            if (!eligible) recentChatIds.remove(id);
+            if (!pulse || !eligible) {
+                if (page != null && page != currentWebView) applyInactiveState(id, page);
+            } else if (ready && page.getVisibility() == View.INVISIBLE) {
+                page.evaluateJavascript(MusePageWake.KEEP_ALIVE, null);
+            }
+        }
+        scheduleChatKeepAlive();
+    }
+
+    private void rememberOutgoingChat(WebView outgoing) {
+        // Creating an account can change store.currentId before switchTo. Use view identity.
+        Map<Long, WebView> pages = webViews.snapshot();
+        recentChatIds.removeIf(key -> !canKeepChat(key, pages.get(key)));
+        for (Map.Entry<Long, WebView> entry : pages.entrySet()) {
+            if (entry.getValue() == outgoing && canKeepChat(entry.getKey(), outgoing)) {
+                recentChatIds.add(entry.getKey());
+                if (recentChatIds.size() > MAX_RECENT_CHATS) {
+                    recentChatIds.remove(recentChatIds.iterator().next());
+                }
+                break;
+            }
+        }
+        for (Map.Entry<Long, WebView> entry : pages.entrySet()) {
+            if (entry.getValue() != currentWebView) applyInactiveState(entry.getKey(), entry.getValue());
+        }
+        scheduleChatKeepAlive();
     }
 
     private void setAutoApproveLevel(int level) {
@@ -1195,12 +1575,7 @@ public class MainActivity extends AppCompatActivity {
             long accId = en.getKey();
             WebView wv = en.getValue();
             if (wv == null) continue;
-            if (wv != currentWebView) {
-                boolean keepAlive = shouldKeepInactiveWebViewAlive(accId);
-                wv.setVisibility(keepAlive ? View.INVISIBLE : View.GONE);
-                if (keepAlive) wv.onResume();
-                else wv.onPause();
-            }
+            if (wv != currentWebView) applyInactiveState(accId, wv);
             if (wv.getUrl() == null || MuseUrlHelper.isMusePage(wv.getUrl())) {
                 wv.evaluateJavascript(js, null);
             }
@@ -1261,7 +1636,7 @@ public class MainActivity extends AppCompatActivity {
             showingTaskTab = false;
             taskBoard.clearAll();
         }
-        String js = TaskProbeHelper.buildSyncScript(enabled);
+        String js = TaskProbeHelper.buildSyncScript(enabled || notificationsActive);
         for (Map.Entry<Long, WebView> en : webViews.snapshot().entrySet()) {
             long accId = en.getKey();
             WebView wv = en.getValue();
@@ -1286,6 +1661,7 @@ public class MainActivity extends AppCompatActivity {
         if (autoApproveLevel > AutoApproveHelper.LEVEL_OFF) {
             parts.add(getString(R.string.gs_badge_approve, autoApproveLevel));
         }
+        if (notificationsActive) parts.add(getString(R.string.gs_badge_notify));
         if (taskBoardEnabled) {
             parts.add(getString(R.string.gs_badge_task));
         }
@@ -1636,6 +2012,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
+        outState.putBoolean("standby", standby);
         if (store == null) return;
         long id = store.getCurrentId();
         if (manualMemberId == id) outState.putLong("manualMember", id);
@@ -1724,7 +2101,10 @@ public class MainActivity extends AppCompatActivity {
                     if (autoApproveLevel > AutoApproveHelper.LEVEL_OFF) {
                         view.evaluateJavascript(AutoApproveHelper.buildSyncScript(autoApproveLevel), null);
                     }
-                    if (taskBoardEnabled) {
+                    if (notificationsActive) {
+                        view.evaluateJavascript(NotificationProbeHelper.buildStartScript(), null);
+                    }
+                    if (taskBoardEnabled || notificationsActive) {
                         view.evaluateJavascript(TaskProbeHelper.buildStartScript(), null);
                     }
                     onWebViewPoolPageFinished(view, a.id, url);
@@ -1744,6 +2124,8 @@ public class MainActivity extends AppCompatActivity {
                     refreshLogged(false);
                     scheduleRailQuotaProbe();
                     scheduleProjectRead();
+                    if (view == pendingWake) scheduleForegroundWake();
+                    startProfileSyncIfReady(view);
                 }
             }
 
@@ -1849,6 +2231,7 @@ public class MainActivity extends AppCompatActivity {
             public void onProgressChanged(WebView view, int newProgress) {
                 if (a.id == store.getCurrentId()) {
                     updatePageLoadProgress(newProgress);
+                    if (newProgress == 100 && view == pendingWake) scheduleForegroundWake();
                 }
             }
 
@@ -1874,8 +2257,15 @@ public class MainActivity extends AppCompatActivity {
         });
 
         wv.addJavascriptInterface(new MuseDownloadBridge(), "MuseDownload");
-        wv.addJavascriptInterface(new MuseTaskBridge(a.id), "MuseTask");
+        wv.addJavascriptInterface(new MuseTaskBridge(a.id, wv), "MuseTask");
+        wv.addJavascriptInterface(new MuseNotifyBridge(a.id, wv), "MuseNotify");
         wv.addJavascriptInterface(new MusePoolBridge(a.id), "MusePool");
+        wv.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && view == pendingWake) {
+                requestPageWake(null);
+            }
+            return false;
+        });
         final WebView downloadWebView = wv;
         wv.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) ->
                 handleWebDownload(downloadWebView, a.id, url, userAgent, contentDisposition, mimeType));
@@ -2192,6 +2582,15 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
                                            @NonNull int[] grantResults) {
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            if (MuseNotificationManager.areSystemNotificationsEnabled(this)) {
+                setSystemNotificationsEnabled(true);
+            } else {
+                showNotificationPermissionSettingsDialog();
+            }
+            if (refreshNotifyCardUi != null) refreshNotifyCardUi.run();
+            return;
+        }
         if (requestCode == REQ_WEB_PERMISSION && pendingPermissionRequest != null) {
             PermissionRequest req = pendingPermissionRequest;
             String[] candidates = pendingPermissionResources;
@@ -2267,12 +2666,15 @@ public class MainActivity extends AppCompatActivity {
             store.reload();
             if (mergedPools != null) mergedPools.reload();
             Account cur = store.findById(store.getCurrentId());
-            if (cur != null) ProxyHelper.applyForAccount(cur.id, cur.proxy);
+            if (!standby && cur != null) ProxyHelper.applyForAccount(cur.id, cur.proxy);
             // 头像图片可能已更新，失效对应账号/工作组的内存缓存再重渲染
             long changedId = data != null ? data.getLongExtra("account_id", -1) : -1;
             if (changedId >= 0) AvatarStore.evict(changedId);
             String changedPoolId = data != null ? data.getStringExtra("pool_id") : null;
             if (changedPoolId != null && !changedPoolId.isEmpty()) AvatarStore.evictPool(changedPoolId);
+            if (data != null && data.getBooleanExtra("sync_online_profile", false)) {
+                syncAccountProfileOnline(changedId);
+            }
             renderAccounts();
             refreshMergedPoolBar();
             syncCurrentWebViewPoolHistory();
@@ -2327,8 +2729,12 @@ public class MainActivity extends AppCompatActivity {
         scheduleRailQuotaProbe();
         scheduleProjectRead();
         Account cur = store.findById(store.getCurrentId());
-        if (cur != null) ProxyHelper.applyForAccount(cur.id, cur.proxy);
+        if (cur != null && !standby) ProxyHelper.applyForAccount(cur.id, cur.proxy);
         else ProxyHelper.apply("");
+        syncNotificationState();
+        if (refreshNotifyCardUi != null) refreshNotifyCardUi.run();
+        updateRecentChats(false);
+        networkRecovery.setResumed(true);
         scheduleForegroundWake();
     }
 
@@ -2338,43 +2744,59 @@ public class MainActivity extends AppCompatActivity {
         if (hasFocus) scheduleForegroundWake();
     }
 
-    private void scheduleForegroundWake() {
-        if (pendingWake == null || !uiResumed || !hasWindowFocus()) return;
-        mainHandler.removeCallbacks(wakeAfterBackground);
-        mainHandler.postDelayed(wakeAfterBackground, 150L);
+    private void requestPageWake(WebView page) {
+        mainHandler.removeCallbacks(wakeCurrentPage);
+        wakeGeneration++;
+        wakeAttempts = 0;
+        wakeSent = false;
+        pendingWake = page;
+        scheduleForegroundWake();
     }
 
-    // WebView timers can be running while the web app still considers the session idle.
-    // Signal activity on the document itself, never tap an element or reload the page.
+    private boolean canWakePage(WebView page) {
+        return page != null && page == currentWebView && uiResumed && hasWindowFocus()
+                && !isFinishing() && !isDestroyed() && !drawerLayout.isDrawerVisible(drawerContent);
+    }
+
+    private void scheduleForegroundWake() {
+        if (!canWakePage(pendingWake)) return;
+        mainHandler.removeCallbacks(wakeCurrentPage);
+        mainHandler.postDelayed(wakeCurrentPage, wakeAttempts == 0 ? 150L : 900L);
+    }
+
     private void wakeVisibleMusePage() {
-        if (!uiResumed || !hasWindowFocus()) return;
         WebView page = pendingWake;
-        pendingWake = null;
-        if (page == null || page != currentWebView || !page.isShown()
-                || !MuseUrlHelper.isMusePage(page.getUrl())) return;
-        if (getCurrentFocus() == null) page.requestFocus();
+        if (!canWakePage(page)) return;
+        // A cold switch is resumed by onPageFinished. A cached page needs no reload.
+        if (!page.isShown() || page.getProgress() < 100 || !MuseUrlHelper.isMusePage(page.getUrl())) return;
+        if (!page.hasFocus()) page.requestFocus();
         page.postInvalidateOnAnimation();
-        page.evaluateJavascript(
-                "(function(){"
-                + "if(!/(^|\\.)muse\\.ai$/i.test(location.hostname))return;"
-                + "requestAnimationFrame(function(){"
-                + "if(document.hidden)return;"
-                + "document.dispatchEvent(new Event('visibilitychange',{bubbles:true}));"
-                + "window.dispatchEvent(new FocusEvent('focus'));"
-                + "document.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerType:'mouse'}));"
-                + "document.dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));"
-                + "});})();", null);
+        int generation = wakeGeneration;
+        boolean recheck = wakeSent;
+        page.evaluateJavascript(MusePageWake.script(recheck), result -> {
+            if (generation != wakeGeneration || page != pendingWake || !canWakePage(page)) return;
+            if ("\"sent\"".equals(result)) wakeSent = true;
+            if ("\"active\"".equals(result) || ++wakeAttempts >= 3) {
+                pendingWake = null;
+                return;
+            }
+            if (recheck && "\"idle\"".equals(result)) MusePageWake.hover(page);
+            scheduleForegroundWake();
+        });
     }
 
     @Override
     protected void onPause() {
+        networkRecovery.setResumed(false);
+        connectionGeneration++;
         uiResumed = false;
+        updateRecentChats(false);
         mainHandler.removeCallbacks(readSpaceProjects);
-        mainHandler.removeCallbacks(wakeAfterBackground);
+        mainHandler.removeCallbacks(wakeCurrentPage);
         mainHandler.removeCallbacks(drawerQuotaTick);
         mainHandler.removeCallbacks(railQuotaExpiry);
         cancelRailQuotaProbe();
-        if (currentWebView != null && autoApproveLevel < AutoApproveHelper.LEVEL_FULL_BACKGROUND) {
+        if (currentWebView != null && !notificationsActive && autoApproveLevel < AutoApproveHelper.LEVEL_FULL_BACKGROUND) {
             currentWebView.onPause();
         }
         // 只刷新存在存活 WebView 的账号 Cookie，避免遍历全部账号造成主线程无谓 IPC 与磁盘刷写
@@ -2394,12 +2816,12 @@ public class MainActivity extends AppCompatActivity {
     protected void onStop() {
         super.onStop();
         inBackground = true;
-        pendingWake = currentWebView;
-        if (!isChangingConfigurations() && autoApproveLevel < AutoApproveHelper.LEVEL_FULL_BACKGROUND) {
+        requestPageWake(currentWebView);
+        if (!isChangingConfigurations() && !notificationsActive && autoApproveLevel < AutoApproveHelper.LEVEL_FULL_BACKGROUND) {
             scheduleDelayedEviction();
         }
         // 退到后台且无正在进行的语音通话/文件下载/L3 全后台保活时暂停 WebView 定时器，降低耗电
-        if (currentWebView != null && !timersPaused
+        if (currentWebView != null && !timersPaused && !notificationsActive
                 && autoApproveLevel < AutoApproveHelper.LEVEL_FULL_BACKGROUND
                 && activeWebDownloads.isEmpty() && !hasActiveAudioRecording()) {
             try {
@@ -2514,6 +2936,7 @@ public class MainActivity extends AppCompatActivity {
             view.stopLoading();
             view.removeJavascriptInterface("MuseDownload");
             view.removeJavascriptInterface("MuseTask");
+            view.removeJavascriptInterface("MuseNotify");
             view.removeJavascriptInterface("MusePool");
             view.setWebChromeClient(null);
             view.setWebViewClient(new WebViewClient());
@@ -2529,6 +2952,8 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        networkRecovery.stop();
+        cancelProfileSync();
         pendingWake = null;
         resumeWebViewTimersIfNeeded();
         exitCustomFullscreenVideo();
@@ -2695,8 +3120,8 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** Only explicit document-picker output is read; the original app and its login remain untouched. */
-    private void offerSideBySideImport() {
+    /** Only read backups explicitly selected in the document picker. */
+    private void offerBackupImport() {
         android.content.SharedPreferences prefs = getSharedPreferences("quota_setup", MODE_PRIVATE);
         if (prefs.getBoolean("import_offered", false)) return;
         new AlertDialog.Builder(this)
@@ -2739,7 +3164,7 @@ public class MainActivity extends AppCompatActivity {
                             summary.total, summary.update, summary.add))
                     .setNegativeButton(R.string.btn_cancel, null)
                     .setPositiveButton(R.string.gs_backup_import, (d, w) -> {
-                        boolean openFirst = BuildConfig.SIDE_BY_SIDE && store.all().isEmpty();
+                        boolean openFirst = store.all().isEmpty();
                         int count = store.importAccounts(parsed);
                         if (count <= 0) {
                             toast(getString(R.string.toast_backup_import_corrupt));
@@ -2917,24 +3342,25 @@ public class MainActivity extends AppCompatActivity {
     private final class MuseTaskBridge {
         private final long accountId;
 
-        MuseTaskBridge(long accountId) {
+        private final WebView source;
+
+        MuseTaskBridge(long accountId, WebView source) {
+            this.source = source;
             this.accountId = accountId;
         }
 
         @JavascriptInterface
         public void onTaskEvent(String json) {
-            if (!taskBoardEnabled || json == null || json.length() > 16_384) return;
+            if (json == null || json.length() > 16_384) return;
             TaskBoardStore.ParsedTaskEvent ev = TaskBoardStore.parseEventJson(json);
             if (ev == null) return;
             mainHandler.post(() -> {
-                if (isFinishing() || isDestroyed() || !taskBoardEnabled) return;
+                if (isFinishing() || isDestroyed() || (!taskBoardEnabled && !notificationsActive)) return;
                 if (store.findById(accountId) == null) return;
                 WebView wv = webViews.snapshot().get(accountId);
-                if (wv == null) return;
-                String currentUrl = wv.getUrl();
-                if (currentUrl != null && !currentUrl.isEmpty() && !MuseUrlHelper.isMusePage(currentUrl)) {
-                    return;
-                }
+                if (wv != source || !MuseUrlHelper.isMusePage(source.getUrl())) return;
+                if (notificationsActive) maybeNotifyTaskEvent(accountId, ev);
+                if (!taskBoardEnabled) return;
                 boolean changed = taskBoard.reportEvent(
                         accountId,
                         ev.type,
@@ -2950,6 +3376,29 @@ public class MainActivity extends AppCompatActivity {
                     wv.setVisibility(View.GONE);
                 }
                 renderTaskBoard();
+            });
+        }
+    }
+
+    private final class MuseNotifyBridge {
+        private final long accountId;
+        private final WebView source;
+
+        MuseNotifyBridge(long accountId, WebView source) {
+            this.accountId = accountId;
+            this.source = source;
+        }
+
+        @JavascriptInterface
+        public void onNotifyEvent(String json) {
+            if (json == null || json.length() > 8192) return;
+            NotificationProbeHelper.ParsedNotifyEvent event = NotificationProbeHelper.parseEventJson(json);
+            if (event == null) return;
+            mainHandler.post(() -> {
+                if (!notificationsActive || isFinishing() || isDestroyed()) return;
+                if (store.findById(accountId) == null || webViews.snapshot().get(accountId) != source
+                        || !MuseUrlHelper.isMusePage(source.getUrl())) return;
+                handleNotifyProbeEvent(accountId, event);
             });
         }
     }
@@ -3602,7 +4051,7 @@ public class MainActivity extends AppCompatActivity {
     // ---------- 应用内在线检查更新与一键安装（方案 A） ----------
 
     private void refreshUpdateCardUi() {
-        if (BuildConfig.SIDE_BY_SIDE) {
+        if (!BuildConfig.IN_APP_UPDATES) {
             if (updateCard != null) updateCard.setVisibility(View.GONE);
             if (updateBadgeDot != null) updateBadgeDot.setVisibility(View.GONE);
             if (updateVersionSub != null) updateVersionSub.setText("v" + BuildConfig.VERSION_NAME);
@@ -3661,7 +4110,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void checkForUpdates(boolean userInitiated) {
-        if (BuildConfig.SIDE_BY_SIDE) return;
+        if (!BuildConfig.IN_APP_UPDATES) return;
         if (checkingUpdate || isFinishing() || isDestroyed()) return;
         checkingUpdate = true;
         refreshUpdateCardUi();
@@ -3703,7 +4152,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showUpdateDialog(AppUpdateHelper.ReleaseInfo info) {
-        if (BuildConfig.SIDE_BY_SIDE) return;
+        if (!BuildConfig.IN_APP_UPDATES) return;
         if (info == null || isFinishing() || isDestroyed()) return;
         if (activeUpdateDialog != null) {
             try {
@@ -3784,7 +4233,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void startApkUpdateDownload(AppUpdateHelper.ReleaseInfo info) {
-        if (BuildConfig.SIDE_BY_SIDE) return;
+        if (!BuildConfig.IN_APP_UPDATES) return;
         if (info == null) return;
         if (info.apkUrl == null || info.apkUrl.isEmpty()) {
             toast(getString(R.string.toast_update_no_apk));
@@ -3911,7 +4360,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void requestInstallApk(File apkFile) {
-        if (BuildConfig.SIDE_BY_SIDE) return;
+        if (!BuildConfig.IN_APP_UPDATES) return;
         if (apkFile == null || !apkFile.exists() || isFinishing() || isDestroyed()) return;
         pendingInstallApk = apkFile;
         if (!getPackageManager().canRequestPackageInstalls()) {
@@ -3929,7 +4378,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void launchApkInstaller(File apkFile) {
-        if (BuildConfig.SIDE_BY_SIDE) return;
+        if (!BuildConfig.IN_APP_UPDATES) return;
         if (apkFile == null || !apkFile.exists()) return;
         try {
             Uri uri = FileProvider.getUriForFile(
@@ -3952,18 +4401,17 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    @Override
-    public void onBackPressed() {
+    private void handleBackNavigation() {
         if (customFullscreenView != null) {
             exitCustomFullscreenVideo();
         } else if (drawerLayout == null) {
             finish();
-        } else if (fullscreen) {
-            exitFullscreen();
         } else if (drawerLayout.isDrawerOpen(drawerContent)) {
             drawerLayout.closeDrawer(drawerContent);
         } else if (currentWebView != null && currentWebView.canGoBack()) {
             currentWebView.goBack();
+        } else if (fullscreen) {
+            exitFullscreen();
         } else {
             moveTaskToBack(true);
         }
@@ -4034,6 +4482,53 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void recoverCurrentNetwork() {
+        Account current = store.findById(store.getCurrentId());
+        WebView page = currentWebView;
+        if (current == null || page == null || !uiResumed || standby || isFinishing() || isDestroyed()) return;
+        // Avoid stealing the global route while a smart-pool handoff is loading.
+        long route = ProxyHelper.getLastAppliedAccountId();
+        if (route >= 0 && route != current.id) return;
+        long generation = connectionGeneration;
+        ProxyHelper.applyForAccount(current.id, current.proxy, true, () -> mainHandler.post(() -> {
+            if (!uiResumed || generation != connectionGeneration || page != currentWebView
+                    || isFinishing() || isDestroyed() || store.getCurrentId() != current.id) return;
+            if (webErrored.get((int) current.id, false)) {
+                hideErrorOverlay();
+                page.reload();
+            } else if (MuseUrlHelper.isMusePage(page.getUrl())) {
+                page.evaluateJavascript("window.dispatchEvent(new Event('online'));", null);
+                requestPageWake(page);
+                scheduleRailQuotaProbe();
+            }
+        }));
+    }
+
+    private void reconnectAccount(long id) {
+        Account account = store.findById(id);
+        if (account == null) return;
+        cancelPoolNavigation();
+        long generation = ++connectionGeneration;
+        toast(getString(R.string.toast_reconnecting, account.name));
+        ProxyHelper.applyForAccount(id, account.proxy, true, () -> mainHandler.post(() -> {
+            if (generation != connectionGeneration || isFinishing() || isDestroyed()
+                    || !uiResumed || store.findById(id) == null) return;
+            WebView old = webViews.remove(id);
+            if (old != null) {
+                if (old == profileSyncPage) cancelProfileSync();
+                if (old == currentWebView) {
+                    requestPageWake(null);
+                    currentWebView = null;
+                }
+                recentChatIds.remove(id);
+                webLoaded.remove((int) id);
+                destroyWebView(old);
+            }
+            webErrored.remove((int) id);
+            selectAccount(id, true);
+        }));
+    }
+
     private boolean selectAccount(long id, boolean animate) {
         return switchTo(id, animate, true);
     }
@@ -4041,6 +4536,8 @@ public class MainActivity extends AppCompatActivity {
     private boolean switchTo(long id, boolean animate, boolean manualSelection) {
         Account a = store.findById(id);
         if (a == null) return false;
+        connectionGeneration++;
+        boolean wakeOnSwitch = manualSelection || currentWebView != null;
         Account previous = store.findById(store.getCurrentId());
         ProxyHelper.applyForAccount(a.id, a.proxy);
         WebView target = getOrCreateWebView(a);
@@ -4063,32 +4560,27 @@ public class MainActivity extends AppCompatActivity {
         } else if (manualMemberId != id) {
             manualMemberId = -1L;
         }
+        standby = false;
+        MuseNotificationManager.cancelForAccount(this, id);
         store.setCurrent(id);
         renderAccounts();
         renderSharedSpace(false);
         refreshMergedPoolBar();
-        if (currentWebView != null && currentWebView != target) {
-            currentWebView.evaluateJavascript(MergedPoolBridgeHelper.buildSetPausedScript(true), null);
-            if (previous == null || !shouldKeepInactiveWebViewAlive(previous.id)) {
-                currentWebView.onPause();
-            }
+        WebView outgoing = currentWebView;
+        if (outgoing != null && outgoing != target) {
+            outgoing.evaluateJavascript(MergedPoolBridgeHelper.buildSetPausedScript(true), null);
         }
 
         target.setVisibility(View.VISIBLE);
         target.bringToFront();
         target.onResume();
         currentWebView = target;
+        if (profileSyncPage != target) cancelProfileSync();
         if (!inBackground) resumeWebViewTimersIfNeeded();
         scheduleRailQuotaProbe();
         scheduleProjectRead();
         syncWebViewPoolBridge(target, a.id);
         target.evaluateJavascript(MergedPoolBridgeHelper.buildSetPausedScript(false), null);
-        for (Map.Entry<Long, WebView> en : webViews.snapshot().entrySet()) {
-            if (en.getValue() != target) {
-                en.getValue().setVisibility(
-                        shouldKeepInactiveWebViewAlive(en.getKey()) ? View.INVISIBLE : View.GONE);
-            }
-        }
         // M4: LRU 驱逐超出上限的旧账号页面（Profile 数据保留，仅页面状态丢弃）
         boolean markedEvicted = false;
         for (Map.Entry<Long, WebView> entry : webViews.touchAndEvict(a.id, target).entrySet()) {
@@ -4102,6 +4594,8 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         if (markedEvicted) renderTaskBoard();
+
+        rememberOutgoingChat(outgoing);
 
         // 目标页面若处于错误态：自动重新加载，避免停留在无法恢复的错误页（问题 1）
         if (webErrored.get((int) a.id, false)) {
@@ -4118,6 +4612,7 @@ public class MainActivity extends AppCompatActivity {
         if (animate && !Boolean.TRUE.equals(webLoaded.get((int) id))) showSplashFor(a);
         else hideSplash();
         drawerLayout.closeDrawer(drawerContent);
+        requestPageWake(wakeOnSwitch ? target : null);
         return true;
     }
 
@@ -4152,6 +4647,8 @@ public class MainActivity extends AppCompatActivity {
             toast(getString(R.string.toast_config_save_failed));
             return;
         }
+        MuseNotificationManager.cancelForAccount(this, id);
+        notifyThrottle.resetAccount(id);
         drawerQuotaCache.forget(id);
         spaceProjects.forget(id);
         resumeChats.remove(id);
@@ -4185,7 +4682,7 @@ public class MainActivity extends AppCompatActivity {
         syncCurrentWebViewPoolHistory();
         toast(getString(R.string.toast_deleted));
         long cur = store.getCurrentId();
-        if (cur >= 0) switchTo(cur, true);
+        if (!standby && cur >= 0) switchTo(cur, true);
         else updatePageControls();
     }
 
@@ -4283,7 +4780,12 @@ public class MainActivity extends AppCompatActivity {
         refreshRailQuota();
         refreshDrawerQuotas();
         accCount.setText(getString(R.string.accounts_count_fmt, store.all().size()));
-        emptyState.setVisibility(store.all().isEmpty() ? View.VISIBLE : View.GONE);
+        boolean empty = store.all().isEmpty();
+        if (empty) standby = false;
+        emptyTitle.setText(standby ? R.string.standby_title : R.string.empty_title);
+        emptySub.setText(standby ? R.string.standby_sub : R.string.empty_sub);
+        ((TextView) findViewById(R.id.btnEmptyAdd)).setText(standby ? R.string.standby_pick_btn : R.string.empty_add);
+        emptyState.setVisibility(empty || standby ? View.VISIBLE : View.GONE);
         drawerEmpty.setVisibility(!q.isEmpty() && shown == 0 ? View.VISIBLE : View.GONE);
         updatePageControls();
     }
@@ -4640,7 +5142,7 @@ public class MainActivity extends AppCompatActivity {
         refreshRailQuota();
         if (railProbeToken == null) {
             railProbeToken = UUID.randomUUID().toString();
-            currentWebView.evaluateJavascript(MergedPoolBridgeHelper.buildRailQuotaProbeScript(railProbeToken), null);
+            currentWebView.evaluateJavascript(MergedPoolBridgeHelper.buildRailQuotaProbeScript(railProbeToken, store.getSubscriptionActionId()), null);
             mainHandler.postDelayed(railQuotaTimeout, 15_000L);
         }
         mainHandler.postDelayed(railQuotaProbe, 90_000L);
@@ -4654,6 +5156,7 @@ public class MainActivity extends AppCompatActivity {
         long now = System.currentTimeMillis();
         int remaining = MergedPoolBridgeHelper.remainingWeeklyQuota(ev.weeklyPercentUsed, ev.weeklyQuotaStatus,
                 ev.weeklyResetAtMs, now);
+        if (remaining >= 0) store.setSubscriptionActionId(ev.subscriptionActionId);
         drawerQuotaCache.record(id, remaining, ev.weeklyResetAtMs, now);
         refreshDrawerQuotas();
         refreshRailQuota();
@@ -4683,14 +5186,14 @@ public class MainActivity extends AppCompatActivity {
                     pool == null ? null : pool.memberStats.get(String.valueOf(currentId)), now);
             if (current.expiresAt > now) nextExpiry = Math.min(nextExpiry, current.expiresAt);
         }
-        if (chatQuotaBadge != null) chatQuotaBadge.setRemaining(current.remaining);
+        if (chatQuotaBadge != null) chatQuotaBadge.setRemaining(standby ? -1 : current.remaining);
         if (uiResumed && nextExpiry != Long.MAX_VALUE) {
             mainHandler.postDelayed(railQuotaExpiry, nextExpiry - now);
         }
     }
 
     private View makeRailAvatar(Context tc, Account a, MergedPoolStore.MergedAccountPool pool) {
-        boolean active = a.id == store.getCurrentId();
+        boolean active = !standby && a.id == store.getCurrentId();
         boolean member = pool != null;
 
         FrameLayout row = new FrameLayout(this);
@@ -4896,7 +5399,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         // 常规态
-        row.setBackground(ContextCompat.getDrawable(tc, a.id == store.getCurrentId()
+        row.setBackground(ContextCompat.getDrawable(tc, !standby && a.id == store.getCurrentId()
                 ? R.drawable.bg_row_active : R.drawable.bg_row));
 
         LinearLayout info = new LinearLayout(this);
@@ -5163,11 +5666,110 @@ public class MainActivity extends AppCompatActivity {
         popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y);
     }
 
+    private void cancelProfileSync() {
+        mainHandler.removeCallbacks(profileSyncTimeout);
+        profileSyncPage = null;
+        profileSyncRequest = null;
+        profileSyncStarted = false;
+    }
+
+    private void syncAccountProfileOnline(long accountId) {
+        Account account = store.findById(accountId);
+        if (account == null || !selectAccount(accountId, false)) return;
+        cancelProfileSync();
+        toast(getString(R.string.toast_profile_syncing, account.name));
+        profileSyncPage = currentWebView;
+        profileSyncRequest = UUID.randomUUID().toString();
+        mainHandler.postDelayed(profileSyncTimeout, 16_000L);
+        if (Boolean.TRUE.equals(webLoaded.get((int) accountId))) startProfileSyncIfReady(currentWebView);
+    }
+
+    private void startProfileSyncIfReady(WebView page) {
+        if (page != profileSyncPage || page != currentWebView || profileSyncStarted
+                || !MuseUrlHelper.isMusePage(page.getUrl())) return;
+        profileSyncStarted = true;
+        page.evaluateJavascript(AccountProfileSyncHelper.buildExtractOnlineProfileScript(profileSyncRequest), null);
+    }
+
+    private void handleProfileSyncResult(long accountId, String rawJson) {
+        if (isFinishing() || isDestroyed() || store == null) return;
+        Account a = store.findById(accountId);
+        if (a == null) return;
+        AccountProfileSyncHelper.SyncedProfile synced = AccountProfileSyncHelper.parseProfileSyncJson(rawJson);
+        if (synced == null || !synced.hasAnyData()) {
+            toast(getString(R.string.toast_profile_sync_empty));
+            return;
+        }
+        // Decode off the UI thread. Publish only if the original account and request are still current.
+        long generation = connectionGeneration;
+        String previousName = a.name;
+        downloadExecutor.execute(() -> {
+            byte[] decoded = null;
+            int comma = synced.avatarDataUrl.indexOf(',');
+            if (comma > 0) {
+                try {
+                    byte[] raw = Base64.decode(synced.avatarDataUrl.substring(comma + 1), Base64.DEFAULT);
+                    decoded = AvatarStore.convertBytesToPng(raw);
+                } catch (IllegalArgumentException ignored) {
+                    // An invalid image should not discard a valid name.
+                }
+            }
+            final byte[] png = decoded;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || generation != connectionGeneration
+                        || store.findById(accountId) != a || !previousName.equals(a.name)) return;
+                byte[] oldImage = png != null && a.hasImage ? AvatarStore.savedBytes(this, accountId) : null;
+                if (png != null && ((a.hasImage && oldImage == null) || !AvatarStore.persist(this, accountId, png))) {
+                    toast(getString(R.string.toast_avatar_save_failed));
+                    return;
+                }
+                if (png == null && synced.name.isEmpty()) {
+                    toast(getString(R.string.toast_profile_sync_empty));
+                    return;
+                }
+                if (png != null) a.hasImage = true;
+                if (!synced.name.isEmpty()) a.name = synced.name;
+                if (!store.save()) {
+                    if (png != null) {
+                        if (oldImage != null) AvatarStore.persist(this, accountId, oldImage);
+                        else AvatarStore.clear(this, accountId);
+                    }
+                    store.reload();
+                    renderAccounts();
+                    toast(getString(R.string.toast_config_save_failed));
+                    return;
+                }
+                ShortcutsHelper.refresh(this, a, AvatarStore.shortcutIcon(this, a));
+                renderAccounts();
+                refreshMergedPoolBar();
+                int message = png == null ? R.string.toast_profile_synced_name
+                        : synced.name.isEmpty() ? R.string.toast_profile_synced_avatar : R.string.toast_profile_synced;
+                toast(getString(message, a.name));
+            });
+        });
+    }
+
+    private void addConnectionActions(List<OverflowMenuItem> items, long id) {
+        items.add(new OverflowMenuItem(getString(R.string.cd_reconnect), null, false, false, false,
+                () -> reconnectAccount(id)));
+        items.add(new OverflowMenuItem(getString(R.string.cd_sync_profile), null, false, false, false,
+                () -> syncAccountProfileOnline(id)));
+    }
+
+    private void showMemberMenu(View anchor, long id) {
+        List<OverflowMenuItem> items = new ArrayList<>();
+        items.add(new OverflowMenuItem(getString(R.string.cd_config), null, false, false, false,
+                () -> openConfig(id)));
+        addConnectionActions(items, id);
+        showOverflowMenuPopup(anchor, items);
+    }
+
     private void showAccountRowMenu(View anchor, Account a) {
         if (a == null) return;
         List<OverflowMenuItem> items = new ArrayList<>();
         items.add(new OverflowMenuItem(getString(R.string.cd_config), null, false, false, false,
                 () -> openConfig(a.id)));
+        addConnectionActions(items, a.id);
         items.add(new OverflowMenuItem(getString(R.string.cd_rename), null, false, false, false, () -> {
             editId = a.id;
             confirmDelId = -1;
@@ -7306,6 +7908,24 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
+        public void onProfileSync(String json) {
+            if (json == null || json.length() > 6 * 1024 * 1024) return;
+            final String requestId;
+            try {
+                requestId = new org.json.JSONObject(json).optString("requestId", "");
+            } catch (org.json.JSONException invalid) {
+                return;
+            }
+            mainHandler.post(() -> {
+                if (!profileSyncStarted || !requestId.equals(profileSyncRequest)
+                        || profileSyncPage == null || profileSyncPage != currentWebView
+                        || store.getCurrentId() != accountId || !MuseUrlHelper.isMusePage(currentWebView.getUrl())) return;
+                cancelProfileSync();
+                handleProfileSyncResult(accountId, json);
+            });
+        }
+
+        @JavascriptInterface
         public void onPoolEvent(String json) {
             if (json == null || json.isEmpty()) return;
             MergedPoolBridgeHelper.ParsedPoolEvent ev = MergedPoolBridgeHelper.parsePoolEvent(json);
@@ -7931,7 +8551,7 @@ public class MainActivity extends AppCompatActivity {
 
     private View makeExpandedPoolMemberRow(Context tc, MergedPoolStore.MergedAccountPool pool, Account m,
                                            long curId, long now, int textPrimary, int textMuted) {
-        boolean isCur = m.id == curId;
+        boolean isCur = !standby && m.id == curId;
         boolean cooled = pool.smartMode && MergedPoolStore.isInCooldown(pool, m.id, now);
         MergedPoolStore.PoolMemberStats st = pool.memberStats.get(String.valueOf(m.id));
         int uses = st != null ? st.dispatchCount : 0;
@@ -8020,8 +8640,8 @@ public class MainActivity extends AppCompatActivity {
         }
 
         int colorIcon = ContextCompat.getColor(tc, R.color.icon_primary);
-        row.addView(makeIconBtn(tc, R.drawable.ic_settings, colorIcon, R.drawable.bg_rail_btn,
-                getString(R.string.cd_config), v -> openConfig(m.id)));
+        row.addView(makeIconBtn(tc, R.drawable.ic_more, colorIcon, R.drawable.bg_rail_btn,
+                getString(R.string.cd_more_actions), v -> showMemberMenu(v, m.id)));
 
         row.setOnClickListener(v -> selectAccount(m.id, false));
         return row;
@@ -8061,7 +8681,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void refreshMergedPoolBar() {
         if (mergedPoolBar == null) return;
-        MergedPoolStore.MergedAccountPool pool = getCurrentMergedPool();
+        MergedPoolStore.MergedAccountPool pool = standby ? null : getCurrentMergedPool();
         if (pool == null || !pool.smartMode) {
             mergedPoolBar.setVisibility(View.GONE);
             if (mergedQuotaBanner != null) mergedQuotaBanner.setVisibility(View.GONE);
@@ -8277,7 +8897,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         wv.evaluateJavascript(MergedPoolBridgeHelper.buildEarlyNetworkSpyScript(), null);
-        wv.evaluateJavascript(MergedPoolBridgeHelper.buildStartBridgeScript(pool.id, pool.name, accountId), null);
+        wv.evaluateJavascript(MergedPoolBridgeHelper.buildStartBridgeScript(pool.id, pool.name, accountId, store.getSubscriptionActionId()), null);
         syncQuotaGuardForWebView(wv, pool, accountId);
         if (!pool.threads.isEmpty()) {
             injectPoolHistoryIntoWebView(wv, pool);
@@ -8353,6 +8973,13 @@ public class MainActivity extends AppCompatActivity {
             drawerQuotaCache.record(accountId, MergedPoolBridgeHelper.remainingWeeklyQuota(
                     ev.weeklyPercentUsed, ev.weeklyQuotaStatus, ev.weeklyResetAtMs, now),
                     ev.weeklyResetAtMs, now);
+            // Usage displayed in Settings never drives handoff or changes paid balances.
+            if (ev.displayOnly) {
+                refreshDrawerQuotas();
+                refreshRailQuota();
+                return;
+            }
+            store.setSubscriptionActionId(ev.subscriptionActionId);
             mergedPools.updateMemberQuota(pool.id, accountId,
                     ev.weeklyPercentUsed, ev.weeklyQuotaStatus, ev.weeklyResetAtMs,
                     ev.topupBalance, ev.topupTotal, ev.usageLabel, ev.topupLabel, now);

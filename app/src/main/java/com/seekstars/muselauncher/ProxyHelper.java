@@ -42,32 +42,40 @@ public class ProxyHelper {
      * 记一条脱敏日志（账号 id + 协议/主机/端口，绝不含账密）。
      */
     public static void applyForAccount(long accountId, String proxy) {
-        if (!supported()) return;
+        applyForAccount(accountId, proxy, false, () -> {});
+    }
+
+    static void applyForAccount(long accountId, String proxy, boolean force, Runnable applied) {
+        if (!supported()) {
+            applied.run();
+            return;
+        }
         String trimmed = proxy == null ? "" : proxy.trim();
         String target = trimmed.isEmpty() ? "" : normalize(trimmed);
-        if (target.equals(lastApplied)) {
+        if (!force && target.equals(lastApplied)) {
             // 多个账号共用同一网络配置时，不重复重置 WebView 的全局网络栈。
             lastAppliedAccountId = accountId;
+            applied.run();
             return;
         }
         try {
             if (controller == null) controller = ProxyController.getInstance();
             if (target.isEmpty()) {
-                controller.clearProxyOverride(EXEC, () -> {
-                });
+                controller.clearProxyOverride(EXEC, applied);
                 lastApplied = "";
             } else {
                 ProxyConfig config = new ProxyConfig.Builder()
                         .addProxyRule(target)
                         .addDirect()
                         .build();
-                controller.setProxyOverride(config, EXEC, () -> {
-                });
+                controller.setProxyOverride(config, EXEC, applied);
                 lastApplied = target;
             }
             lastAppliedAccountId = accountId;
             Log.i("MuseProxy", "apply id=" + accountId + " proxy=" + sanitizeForLog(target));
         } catch (Exception ignored) {
+            lastApplied = null;
+            applied.run();
         }
     }
 

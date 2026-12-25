@@ -17,13 +17,12 @@ import static org.junit.Assert.*;
 /** Verify the installed APK, not just the Gradle property used to build it. */
 @RunWith(AndroidJUnit4.class)
 public class PackageVariantRuntimeTest {
-    @Test public void packageLabelLauncherAndProviderMatchTheSelectedVariant() throws Exception {
+    @Test public void packageLabelLauncherAndProviderMatchExistingInstallations() throws Exception {
         Context ctx = AndroidTestSupport.targetContext();
         PackageManager pm = ctx.getPackageManager();
-        String expectedId = BuildConfig.SIDE_BY_SIDE
-                ? "com.seekstars.muselauncher.quota" : "com.seekstars.muselauncher";
+        String expectedId = "com.seekstars.muselauncher.quota";
         assertEquals(expectedId, ctx.getPackageName());
-        assertEquals(ctx.getString(BuildConfig.SIDE_BY_SIDE ? R.string.app_name_quota : R.string.app_name),
+        assertEquals(ctx.getString(R.string.app_name),
                 pm.getApplicationLabel(ctx.getApplicationInfo()).toString());
         Intent launch = pm.getLaunchIntentForPackage(expectedId);
         assertNotNull(launch);
@@ -34,7 +33,8 @@ public class PackageVariantRuntimeTest {
         PackageInfo info = pm.getPackageInfo(expectedId, PackageManager.GET_PERMISSIONS);
         List<String> permissions = info.requestedPermissions == null
                 ? Collections.emptyList() : Arrays.asList(info.requestedPermissions);
-        assertEquals(!BuildConfig.SIDE_BY_SIDE,
-                permissions.contains(Manifest.permission.REQUEST_INSTALL_PACKAGES));
+        assertFalse(permissions.contains(Manifest.permission.REQUEST_INSTALL_PACKAGES));
+        assertTrue(permissions.contains(Manifest.permission.POST_NOTIFICATIONS));
+        assertTrue(permissions.contains(Manifest.permission.ACCESS_NETWORK_STATE));
     }
 }

@@ -13,6 +13,34 @@ import java.util.Map;
 
 /** M3：AccountsStore 备份/自愈/通知逻辑（HashMap 假 KV，纯 JVM 测试） */
 public class AccountsStoreTest {
+    @Test public void launchAndNotificationChoicesSurviveRestartWithoutChangingSelectedAccount() {
+        FakeKv prefs = new FakeKv();
+        AccountsStore store = new AccountsStore(prefs);
+        assertTrue(store.isAutoLoadOnStartup());
+        assertFalse(store.isSystemNotificationsEnabled());
+        long id = store.addDefault().id;
+        String token = store.getOrCreateNotifyIntentToken();
+        store.setAutoLoadOnStartup(false);
+        store.setSystemNotificationsEnabled(true);
+        AccountsStore restarted = new AccountsStore(prefs);
+        assertFalse(restarted.isAutoLoadOnStartup());
+        assertTrue(restarted.isSystemNotificationsEnabled());
+        assertEquals(id, restarted.getCurrentId());
+        assertEquals(token, restarted.getOrCreateNotifyIntentToken());
+        assertFalse(token.equals(new AccountsStore(new FakeKv()).getOrCreateNotifyIntentToken()));
+    }
+
+    @Test public void onlyValidSubscriptionActionIdsAreCached() {
+        FakeKv prefs = new FakeKv();
+        AccountsStore store = new AccountsStore(prefs);
+        String valid = "ab".repeat(21);
+        store.setSubscriptionActionId(valid);
+        store.setSubscriptionActionId("");
+        store.setSubscriptionActionId("invalid");
+        assertEquals(valid, new AccountsStore(prefs).getSubscriptionActionId());
+    }
+
+
     @Test public void webRtcBlockedByDefaultAndChoiceSurvivesAccountChangesAndRestart() {
         FakeKv prefs = new FakeKv();
         AccountsStore initial = new AccountsStore(prefs);

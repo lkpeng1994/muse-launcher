@@ -18,8 +18,12 @@ import java.util.Map;
  */
 public class AccountsStore {
     private static final String PREFS = "accounts";
-    private static final String KEY_WEBRTC_BLOCKED = "webrtc_blocked";
     private static final String KEY_FULLSCREEN = "fullscreen";
+    private static final String KEY_AUTO_LOAD_ON_STARTUP = "auto_load_on_startup";
+    private static final String KEY_SUBSCRIPTION_ACTION_ID = "muse_sub_action_id";
+    private static final String KEY_SYSTEM_NOTIFICATIONS = "system_notifications_enabled";
+    private static final String KEY_NOTIFY_INTENT_TOKEN = "notify_intent_token";
+    private static final String KEY_WEBRTC_BLOCKED = "webrtc_blocked";
     private static final String KEY_THEME = "theme_mode";
     private static final String KEY_DOWNLOAD_TREE_URI = "download_tree_uri";
     private static final String KEY_LAST_UPDATE_CHECK = "last_update_check_ms";
@@ -450,4 +454,46 @@ public class AccountsStore {
     public synchronized void setLanguage(String language) {
         prefs.putString(KEY_LANGUAGE, LocaleHelper.normalize(language));
     }
+
+    /** 是否开启原生系统通知提醒（新消息、定时任务回报、任务完成与待审批） */
+    public synchronized boolean isSystemNotificationsEnabled() {
+        return prefs.getBoolean(KEY_SYSTEM_NOTIFICATIONS, false);
+    }
+
+    public synchronized void setSystemNotificationsEnabled(boolean enabled) {
+        prefs.putBoolean(KEY_SYSTEM_NOTIFICATIONS, enabled);
+    }
+
+    /** 通知点击跳转签名令牌，避免外部应用伪造 Intent 切号 */
+    public synchronized String getOrCreateNotifyIntentToken() {
+        String existing = prefs.getString(KEY_NOTIFY_INTENT_TOKEN, "");
+        if (existing != null && existing.length() >= 16) return existing;
+        String created = java.util.UUID.randomUUID().toString().replace("-", "");
+        prefs.putString(KEY_NOTIFY_INTENT_TOKEN, created);
+        return created;
+    }
+
+    /** 启动 App 时是否自动加载上次账号（默认 true 保持老版本习惯；关闭后进入待机选号页，防止误操作与自动全量上线） */
+    public synchronized boolean isAutoLoadOnStartup() {
+        return prefs.getBoolean(KEY_AUTO_LOAD_ON_STARTUP, true);
+    }
+
+    public synchronized void setAutoLoadOnStartup(boolean enabled) {
+        prefs.putBoolean(KEY_AUTO_LOAD_ON_STARTUP, enabled);
+    }
+
+    /** 缓存最新实测可用的 Muse fetchSubscriptionAction Next-Action 哈希，供全部账号共享探测额度。 */
+    public synchronized String getSubscriptionActionId() {
+        String v = prefs.getString(KEY_SUBSCRIPTION_ACTION_ID, "");
+        return v == null ? "" : v.trim();
+    }
+
+    public synchronized void setSubscriptionActionId(String actionId) {
+        if (actionId == null) return;
+        String clean = actionId.trim();
+        if (clean.matches("^[0-9a-fA-F]{32,64}$") && !clean.equals(getSubscriptionActionId())) {
+            prefs.putString(KEY_SUBSCRIPTION_ACTION_ID, clean);
+        }
+    }
+
 }
