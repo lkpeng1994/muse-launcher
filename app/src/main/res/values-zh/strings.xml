@@ -191,7 +191,7 @@
     <string name="gs_webrtc_unavailable">无法禁用 WebRTC，已停止加载。请更新系统 WebView 或在全局设置中关闭「禁用 WebRTC」。</string>
     <string name="gs_task_board_title">主任务面板（跨账号简报）</string>
     <string name="gs_task_board_sub_on">已开启 · 实时汇总各账号进行中 / 待审核 / 已完成对话（点击卡片直达并移除）</string>
-    <string name="gs_task_board_sub_off">已关闭 · 不注入任务监听脚本，侧边栏不显示入口</string>
+    <string name="gs_task_board_sub_off">已关闭 · 隐藏侧边栏入口。若开启系统通知，仍会监听任务动态。</string>
     <string name="gs_state_on">已开启</string>
     <string name="gs_state_off">已关闭</string>
     <string name="toast_auto_approve_off">已关闭自动审批助手</string>

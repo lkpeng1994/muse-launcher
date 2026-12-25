@@ -20,7 +20,8 @@ public class PackageVariantRuntimeTest {
     @Test public void packageLabelLauncherAndProviderMatchExistingInstallations() throws Exception {
         Context ctx = AndroidTestSupport.targetContext();
         PackageManager pm = ctx.getPackageManager();
-        String expectedId = "com.seekstars.muselauncher.quota";
+        String expectedId = BuildConfig.SIDE_BY_SIDE
+                ? "com.seekstars.muselauncher.quota" : "com.seekstars.muselauncher";
         assertEquals(expectedId, ctx.getPackageName());
         assertEquals(ctx.getString(R.string.app_name),
                 pm.getApplicationLabel(ctx.getApplicationInfo()).toString());

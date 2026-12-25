@@ -135,8 +135,12 @@ public final class MergedPoolBridgeHelper {
 
     // Shared with the passive rail indicator. Pool-only routing/guard logic is never
     // installed for standalone accounts.
+    static boolean validSubscriptionActionId(String id) {
+        return id != null && id.matches("[0-9a-fA-F]{32,64}");
+    }
+
     private static String subscriptionProbeFunctions(String cachedActionId) {
-        String cached = cachedActionId != null && cachedActionId.matches("[0-9a-fA-F]{32,64}") ? cachedActionId : "";
+        String cached = validSubscriptionActionId(cachedActionId) ? cachedActionId : "";
         return "var cachedAction='" + cached + "';"
                 + "function findSubscriptionNode(obj,depth){"
                 + "  if(!obj||typeof obj!=='object'||depth>5)return null;"
@@ -153,6 +157,7 @@ public final class MergedPoolBridgeHelper {
                 + "    np=(rawPct>0&&rawPct<1)?Math.round(rawPct*100):Math.round(rawPct);"
                 + "    np=Math.max(0,Math.min(100,np));"
                 + "  }"
+                + "  if(lp>=0&&/(?:剩余|还剩|remaining|\\bleft\\b)/i.test(usageLabel))return 100-lp;"
                 + "  return lp>=0?lp:np;"
                 + "}"
                 + "function parseMonthDayText(txt){"
@@ -200,8 +205,9 @@ public final class MergedPoolBridgeHelper {
                 + "    var pct=(state==='UNLIMITED')?0:resolveUsedPct(rawPct,uLabel);"
                 + "    var qs=String(u.quotaStatus||sub.quotaStatus||'');"
                 + "    var resetMs=resolveResetMs(u,sub);"
-                + "    var tb=(typeof sub.topupBalance==='number')?Math.max(0,Math.round(sub.topupBalance)):0;"
-                + "    var tt=(typeof sub.topupTotal==='number')?Math.max(0,Math.round(sub.topupTotal)):0;"
+                // Partial responses do not invalidate the last known balance. Only an explicit zero does.
+                + "    function amount(v){return Number.isFinite(v)&&v>=0?Math.round(v):-1;}"
+                + "    var tb=amount(sub.topupBalance),tt=amount(sub.topupTotal);"
                 + "    if(pct<0&&!qs)return false;emit({type:'QUOTA_STATUS',actionId:actId||'',weeklyPercentUsed:pct,weeklyQuotaStatus:qs,weeklyResetAtMs:resetMs,topupBalance:tb,topupTotal:tt,usageLabel:uLabel,topupLabel:tLabel});"
                 + "    return true;"
                 + "  }catch(e){return false;}"
@@ -225,8 +231,6 @@ public final class MergedPoolBridgeHelper {
                 + "    var res=performance.getEntriesByType('resource').concat(Array.from(document.scripts||[],s=>({name:s.src})));"
                 // Both t.createServerReference(...) and (0,t.createServerReference)(...) occur.
                 + "    var re=/createServerReference\\s*\\)?\\s*\\(\\s*[\"']([0-9a-f]{32,64})[\"'][^)]{0,160}[\"']fetchSubscriptionAction[\"']/;"
-                + "  var re2=/[\"']([0-9a-f]{40,64})[\"'][^;]{0,180}fetchSubscription/i;"
-                + "  var re3=/fetchSubscription[^;]{0,180}[\"']([0-9a-f]{40,64})[\"']/i;"
                 + "    var seen=new Set();"
                 + "    for(var i=res.length-1;i>=0&&active&&seen.size<40;i--){"
                 + "      var u=res[i]&&res[i].name||'';"
@@ -234,7 +238,7 @@ public final class MergedPoolBridgeHelper {
                 + "      seen.add(u);"
                 + "      try{var r=await f(u,{cache:'force-cache'});if(!r.ok)continue;"
                 + "        var t=await r.text();if(!t.includes('fetchSubscriptionAction'))continue;"
-                + "        var m=t.match(re)||t.match(re2)||t.match(re3);if(m&&m[1]!==old)return m[1];"
+                + "        var m=t.match(re);if(m&&m[1]!==old)return m[1];"
                 + "      }catch(e){}"
                 + "    }"
                 + "  }catch(e){}"

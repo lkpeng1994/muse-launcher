@@ -22,6 +22,45 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class PoolSelectionRuntimeTest {
+    @Test public void standbyLoadsGroupEvenWhenItsMemberWasLastSelected() throws Exception {
+        Assume.assumeTrue(AndroidTestSupport.onMain(() ->
+                WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)));
+        Context context = AndroidTestSupport.targetContext();
+        AccountsStore seed = new AccountsStore(context);
+        long original = seed.getCurrentId();
+        boolean autoLoad = seed.isAutoLoadOnStartup();
+        File root = new File(context.getFilesDir(), "merged_pools");
+        MergedPoolStore groups = new MergedPoolStore(root);
+        String originalGroup = groups.getActivePoolId();
+        Account first = seed.addDefault(), second = seed.addDefault();
+        String id = groups.createPool("standby", Arrays.asList(first.id, second.id)).id;
+        seed.setCurrent(first.id);
+        seed.setAutoLoadOnStartup(false);
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(
+                new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN))) {
+            scenario.onActivity(activity -> {
+                ViewGroup pages = activity.findViewById(R.id.webContainer);
+                assertEquals(0, pages.getChildCount());
+                try {
+                    AndroidTestSupport.invoke(activity, "activateMergedPool", new Class<?>[]{String.class}, id);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+                assertEquals(1, pages.getChildCount());
+                assertEquals(View.GONE, activity.findViewById(R.id.emptyState).getVisibility());
+            });
+        } finally {
+            groups.reload();
+            groups.deletePool(id);
+            groups.setActivePoolId(originalGroup);
+            AccountsStore cleanup = new AccountsStore(context);
+            cleanup.setAutoLoadOnStartup(autoLoad);
+            cleanup.remove(first.id);
+            cleanup.remove(second.id);
+            if (original >= 0) cleanup.setCurrent(original);
+        }
+    }
+
     @Test public void readyThreadCannotOverrideMemberDuringRevealDelay() throws Exception {
         checkSelection(true);
     }

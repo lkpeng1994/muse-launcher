@@ -25,6 +25,12 @@ public final class AutoApproveHelper {
         return level;
     }
 
+    /** Task and notification listeners may keep timers alive even after onPause. */
+    static int effectiveLevel(int configured, boolean resumed) {
+        int level = clampLevel(configured);
+        return resumed || level == LEVEL_FULL_BACKGROUND ? level : LEVEL_OFF;
+    }
+
     public static String levelShortName(int level) {
         switch (clampLevel(level)) {
             case LEVEL_FOREGROUND: return "仅当前页";

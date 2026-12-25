@@ -191,6 +191,7 @@ public final class NotificationProbeHelper {
         sb.append("  var lastTitleCount = 0;\n");
         sb.append("  var lastUnreadDots = 0;\n");
         sb.append("  var lastAssistantSig = '';\n");
+        sb.append("  var lastPath = '';\n");
         sb.append("  var lastRpcPollAt = 0;\n");
         sb.append("  var rpcBusy = false;\n");
         sb.append("  var seenApprovalIds = new Set();\n");
@@ -228,15 +229,14 @@ public final class NotificationProbeHelper {
         sb.append("    try {\n");
         sb.append("      var sc = document.querySelector('#hatch-chat-scroll,[data-testid=\"chat-scroll\"]');\n");
         sb.append("      if (!sc) return '';\n");
-        sb.append("      var nodes = sc.querySelectorAll('[data-message-author-role=\"assistant\"],[aria-label^=\"助手消息\"],[aria-label^=\"Assistant\"]');\n");
+        sb.append("      var nodes = sc.querySelectorAll('[data-message-role=\"assistant\"],[data-message-author-role=\"assistant\"],[aria-label^=\"助手消息\"],[aria-label^=\"Assistant message\" i]');\n");
         sb.append("      if (nodes && nodes.length > 0) {\n");
         sb.append("        var last = nodes[nodes.length - 1];\n");
         sb.append("        var txt = norm((last.getAttribute && last.getAttribute('aria-label')) || last.textContent || '');\n");
         sb.append("        txt = txt.replace(/^(助手消息|Assistant\\s*message)[:：\\s]*/i, '');\n");
         sb.append("        return txt.slice(0, 140);\n");
         sb.append("      }\n");
-        sb.append("      var all = norm(sc.textContent || '');\n");
-        sb.append("      return all.length > 16 ? all.slice(-120) : '';\n");
+        sb.append("      return '';\n");
         sb.append("    } catch (e) { return ''; }\n");
         sb.append("  }\n");
         sb.append("  function isStreamingNow() {\n");
@@ -284,8 +284,9 @@ public final class NotificationProbeHelper {
         sb.append("    lastRpcPollAt = now;\n");
         sb.append("    rpcBusy = true;\n");
         sb.append("    var opts = tr.targetKey ? { expectedTargetKey: tr.targetKey } : undefined;\n");
-        sb.append("    var p = opts ? tr.sendRequest('egress.approvals', {}, opts) : tr.sendRequest('egress.approvals', {});\n");
-        sb.append("    Promise.resolve(p).then(function (ap) {\n");
+        sb.append("    Promise.resolve().then(function () {\n");
+        sb.append("      if (running) return opts ? tr.sendRequest('egress.approvals', {}, opts) : tr.sendRequest('egress.approvals', {});\n");
+        sb.append("    }).then(function (ap) {\n");
         sb.append("      if (!running || !ap) return;\n");
         sb.append("      var list = Array.isArray(ap.pending_approvals) ? ap.pending_approvals\n");
         sb.append("        : (Array.isArray(ap.pending) ? ap.pending\n");
@@ -308,10 +309,11 @@ public final class NotificationProbeHelper {
         sb.append("    var tc = readTitleUnread();\n");
         sb.append("    var dots = countUnreadDots();\n");
         sb.append("    var snippet = isStreamingNow() ? '' : readLatestAssistantSnippet();\n");
-        sb.append("    if (!armed) {\n");
+        sb.append("    if (!armed || lastPath !== window.location.pathname) {\n");
+        sb.append("      lastPath = window.location.pathname;\n");
         sb.append("      lastTitleCount = tc;\n");
         sb.append("      lastUnreadDots = dots;\n");
-        sb.append("      if (snippet) lastAssistantSig = snippet;\n");
+        sb.append("      lastAssistantSig = snippet;\n");
         sb.append("      return;\n");
         sb.append("    }\n");
         sb.append("    var titleIncreased = tc > lastTitleCount;\n");
@@ -321,7 +323,7 @@ public final class NotificationProbeHelper {
         sb.append("    lastUnreadDots = dots;\n");
         sb.append("    if (snippet) lastAssistantSig = snippet;\n");
         sb.append("    if (titleIncreased || dotsIncreased || msgChanged) {\n");
-        sb.append("      emit('message', Math.max(tc, dots, 1), '', snippet);\n");
+        sb.append("      emit('message', Math.max(tc, dots, 1), '', msgChanged ? snippet : '');\n");
         sb.append("    }\n");
         sb.append("    pollPendingApprovals(false);\n");
         sb.append("  }\n");
@@ -336,6 +338,7 @@ public final class NotificationProbeHelper {
         sb.append("    armTimer = setTimeout(function () {\n");
         sb.append("      armTimer = null;\n");
         sb.append("      if (!running) return;\n");
+        sb.append("      lastPath = window.location.pathname;\n");
         sb.append("      lastTitleCount = readTitleUnread();\n");
         sb.append("      lastUnreadDots = countUnreadDots();\n");
         sb.append("      var s = readLatestAssistantSnippet();\n");

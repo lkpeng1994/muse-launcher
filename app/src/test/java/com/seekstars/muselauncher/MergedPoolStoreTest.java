@@ -325,6 +325,23 @@ public class MergedPoolStoreTest {
         assertEquals(2, reloaded.getPool(pool.id).threads.size());
     }
 
+    @Test public void partialQuotaKeepsPaidBalanceUntilExplicitZero() throws Exception {
+        MergedPoolStore store = new MergedPoolStore(tmp.newFolder("partial_quota"));
+        String id = store.createPool("group", Arrays.asList(1L, 2L), 100L).id;
+        store.setSmartMode(id, true);
+        store.updateMemberQuota(id, 1L, 40, "LOW", 9000, 25, 80, "", "", 200);
+        MergedPoolBridgeHelper.ParsedPoolEvent ev = MergedPoolBridgeHelper.parsePoolEvent(
+                "{\"__musePool\":true,\"type\":\"QUOTA_STATUS\",\"weeklyPercentUsed\":100}");
+        assertNotNull(ev);
+        store.updateMemberQuota(id, 1L, ev.weeklyPercentUsed, "EXHAUSTED", 9000,
+                ev.topupBalance, ev.topupTotal, "", "", 300);
+        MergedPoolStore.PoolMemberStats stats = store.getPool(id).memberStats.get("1");
+        assertEquals(25, stats.topupBalance);
+        assertEquals(80, stats.topupTotal);
+        store.updateMemberQuota(id, 1L, 100, "EXHAUSTED", 9000, 0, 80, "", "", 400);
+        assertEquals(0, store.getPool(id).memberStats.get("1").topupBalance);
+    }
+
     @Test
     public void weeklyFirstQuota_silentSwitch_andAllExhaustedBalanceConfirm() throws Exception {
         File dir = tmp.newFolder("pool_weekly_first");

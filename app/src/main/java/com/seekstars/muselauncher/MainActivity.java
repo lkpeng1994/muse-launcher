@@ -839,7 +839,7 @@ public class MainActivity extends AppCompatActivity {
                 toast(getString(R.string.toast_shortcut_invalid));
                 return false;
             }
-            activateMergedPool(pool.id);
+            if (!activateMergedPool(pool.id)) return false;
             enterFullscreen();
             return true;
         }
@@ -1442,20 +1442,21 @@ public class MainActivity extends AppCompatActivity {
                     body,
                     ev.url,
                     "done:" + body);
-        } else if ("review".equals(ev.type) && autoApproveLevel < AutoApproveHelper.LEVEL_MULTI_ACCOUNT) {
-            String body = (ev.summary != null && !ev.summary.isEmpty())
-                    ? ev.summary
-                    : ((ev.title != null && !ev.title.isEmpty())
-                    ? ev.title : getString(R.string.notify_body_approval_default));
-            maybeNotifyAccountEvent(
-                    accountId,
-                    NotificationProbeHelper.TYPE_APPROVAL,
-                    MuseNotificationManager.CHANNEL_APPROVALS,
-                    getString(R.string.notify_title_approval_fmt, name),
-                    body,
-                    ev.url,
-                    "review:" + body);
+        } else if ("review".equals(ev.type)) {
+            notifyApproval(accountId, name, ev.summary, ev.title, ev.url);
         }
+    }
+
+    private void notifyApproval(long accountId, String name, String summary, String title, String url) {
+        if (effectiveApprovalLevel() >= AutoApproveHelper.LEVEL_MULTI_ACCOUNT) return;
+        String body = !TextUtils.isEmpty(summary) ? summary
+                : !TextUtils.isEmpty(title) ? title : getString(R.string.notify_body_approval_default);
+        // The DOM and RPC probes may describe the same request with different wording.
+        String chat = MuseUrlHelper.resumableChat(url);
+        maybeNotifyAccountEvent(accountId, NotificationProbeHelper.TYPE_APPROVAL,
+                MuseNotificationManager.CHANNEL_APPROVALS,
+                getString(R.string.notify_title_approval_fmt, name), body, url,
+                "approval:" + (chat == null ? body : chat));
     }
 
     private void handleNotifyProbeEvent(long accountId, NotificationProbeHelper.ParsedNotifyEvent ev) {
@@ -1463,19 +1464,7 @@ public class MainActivity extends AppCompatActivity {
         Account a = store != null ? store.findById(accountId) : null;
         String name = a != null ? a.name : ("Muse " + accountId);
         if (NotificationProbeHelper.TYPE_APPROVAL.equals(ev.type)) {
-            if (autoApproveLevel >= AutoApproveHelper.LEVEL_MULTI_ACCOUNT) {
-                return;
-            }
-            String body = !ev.summary.isEmpty() ? ev.summary
-                    : (!ev.title.isEmpty() ? ev.title : getString(R.string.notify_body_approval_default));
-            maybeNotifyAccountEvent(
-                    accountId,
-                    NotificationProbeHelper.TYPE_APPROVAL,
-                    MuseNotificationManager.CHANNEL_APPROVALS,
-                    getString(R.string.notify_title_approval_fmt, name),
-                    body,
-                    ev.url,
-                    "ap:" + body);
+            notifyApproval(accountId, name, ev.summary, ev.title, ev.url);
         } else if (NotificationProbeHelper.TYPE_MESSAGE.equals(ev.type)) {
             String body = !ev.summary.isEmpty()
                     ? ev.summary
@@ -1565,12 +1554,25 @@ public class MainActivity extends AppCompatActivity {
         scheduleChatKeepAlive();
     }
 
+    private int effectiveApprovalLevel() {
+        return AutoApproveHelper.effectiveLevel(autoApproveLevel, uiResumed);
+    }
+
+    private void syncForegroundApprovals() {
+        if (autoApproveLevel == AutoApproveHelper.LEVEL_OFF
+                || autoApproveLevel == AutoApproveHelper.LEVEL_FULL_BACKGROUND) return;
+        String js = AutoApproveHelper.buildSyncScript(effectiveApprovalLevel());
+        for (WebView page : webViews.snapshot().values()) {
+            if (MuseUrlHelper.isMusePage(page.getUrl())) page.evaluateJavascript(js, null);
+        }
+    }
+
     private void setAutoApproveLevel(int level) {
         int clamped = AutoApproveHelper.clampLevel(level);
         autoApproveLevel = clamped;
         store.setAutoApproveLevel(clamped);
         refreshGlobalSettingsBadgeUi();
-        String js = AutoApproveHelper.buildSyncScript(clamped);
+        String js = AutoApproveHelper.buildSyncScript(effectiveApprovalLevel());
         for (Map.Entry<Long, WebView> en : webViews.snapshot().entrySet()) {
             long accId = en.getKey();
             WebView wv = en.getValue();
@@ -2098,8 +2100,9 @@ public class MainActivity extends AppCompatActivity {
                 }
                 if (MuseUrlHelper.isMusePage(url)) {
                     view.evaluateJavascript(ThemeCookieHelper.buildDomThemeSyncScript(darkTheme), null);
-                    if (autoApproveLevel > AutoApproveHelper.LEVEL_OFF) {
-                        view.evaluateJavascript(AutoApproveHelper.buildSyncScript(autoApproveLevel), null);
+                    int approvalLevel = effectiveApprovalLevel();
+                    if (approvalLevel > AutoApproveHelper.LEVEL_OFF) {
+                        view.evaluateJavascript(AutoApproveHelper.buildSyncScript(approvalLevel), null);
                     }
                     if (notificationsActive) {
                         view.evaluateJavascript(NotificationProbeHelper.buildStartScript(), null);
@@ -2731,6 +2734,7 @@ public class MainActivity extends AppCompatActivity {
         Account cur = store.findById(store.getCurrentId());
         if (cur != null && !standby) ProxyHelper.applyForAccount(cur.id, cur.proxy);
         else ProxyHelper.apply("");
+        syncForegroundApprovals();
         syncNotificationState();
         if (refreshNotifyCardUi != null) refreshNotifyCardUi.run();
         updateRecentChats(false);
@@ -2790,6 +2794,7 @@ public class MainActivity extends AppCompatActivity {
         networkRecovery.setResumed(false);
         connectionGeneration++;
         uiResumed = false;
+        syncForegroundApprovals();
         updateRecentChats(false);
         mainHandler.removeCallbacks(readSpaceProjects);
         mainHandler.removeCallbacks(wakeCurrentPage);
@@ -7619,8 +7624,10 @@ public class MainActivity extends AppCompatActivity {
                                                 SharedSpaceStore.FeedPayload attachment, String toastMsg) {
         copyTextToClipboard("Muse Workflow", prompt);
         boolean switched = false;
-        if (store != null && store.getCurrentId() != targetAccountId) {
+        if (store == null) return;
+        if (currentWebView == null || store.getCurrentId() != targetAccountId) {
             switched = switchTo(targetAccountId, false);
+            if (!switched) return;
         } else if (drawerLayout != null && drawerLayout.isDrawerOpen(drawerContent)) {
             drawerLayout.closeDrawer(drawerContent);
         }
@@ -7639,9 +7646,10 @@ public class MainActivity extends AppCompatActivity {
 
         boolean allowAutoSend = workflowAutoSend && attachment == null;
         long delayMs = switched ? 360L : 120L;
+        WebView wv = currentWebView;
         mainHandler.postDelayed(() -> {
-            WebView wv = currentWebView;
-            if (wv == null || isFinishing() || isDestroyed()) return;
+            if (wv == null || wv != currentWebView || store.getCurrentId() != targetAccountId
+                    || isFinishing() || isDestroyed()) return;
             injectPromptIntoWebView(wv, prompt, allowAutoSend);
             if (attachment != null) {
                 mainHandler.postDelayed(() -> {
@@ -8661,22 +8669,23 @@ public class MainActivity extends AppCompatActivity {
         renderAccounts();
     }
 
-    private void activateMergedPool(String poolId) {
-        if (mergedPools == null) return;
+    private boolean activateMergedPool(String poolId) {
+        if (mergedPools == null) return false;
         MergedPoolStore.MergedAccountPool pool = mergedPools.getPool(poolId);
-        if (pool == null || pool.memberAccountIds.isEmpty()) return;
+        if (pool == null || pool.memberAccountIds.isEmpty()) return false;
         cancelPoolNavigation();
         mergedPools.setActivePoolId(pool.id);
         long targetId = pool.memberAccountIds.contains(pool.activeAccountId)
                 ? pool.activeAccountId : pool.memberAccountIds.get(0);
-        if (store.getCurrentId() != targetId) {
-            switchTo(targetId, false);
-        } else {
-            refreshMergedPoolBar();
-            if (drawerLayout != null && drawerLayout.isDrawerOpen(drawerContent)) {
-                drawerLayout.closeDrawer(drawerContent);
-            }
+        // A persisted account ID alone does not imply a loaded page on cold start.
+        if (currentWebView == null || store.getCurrentId() != targetId) {
+            return switchTo(targetId, false);
         }
+        refreshMergedPoolBar();
+        if (drawerLayout != null && drawerLayout.isDrawerOpen(drawerContent)) {
+            drawerLayout.closeDrawer(drawerContent);
+        }
+        return true;
     }
 
     private void refreshMergedPoolBar() {
@@ -8982,7 +8991,8 @@ public class MainActivity extends AppCompatActivity {
             store.setSubscriptionActionId(ev.subscriptionActionId);
             mergedPools.updateMemberQuota(pool.id, accountId,
                     ev.weeklyPercentUsed, ev.weeklyQuotaStatus, ev.weeklyResetAtMs,
-                    ev.topupBalance, ev.topupTotal, ev.usageLabel, ev.topupLabel, now);
+                    ev.topupBalance, ev.topupTotal, ev.usageLabel,
+                    ev.topupBalance < 0 && ev.topupLabel.isEmpty() ? null : ev.topupLabel, now);
             MergedPoolStore.MergedAccountPool fresh = mergedPools.getPool(pool.id);
             if (fresh == null) return;
             renderAccounts();
@@ -9263,8 +9273,8 @@ public class MainActivity extends AppCompatActivity {
         mergedPools.setActivePoolId(poolId);
         mergedPools.setPoolActiveMember(poolId, accountId);
         String normTarget = url == null ? "" : url.replaceAll("/+$", "");
-        if (store.getCurrentId() == accountId) {
-            if (currentWebView != null && !normTarget.isEmpty()) {
+        if (currentWebView != null && store.getCurrentId() == accountId) {
+            if (!normTarget.isEmpty()) {
                 String curUrl = currentWebView.getUrl();
                 if (curUrl == null || !curUrl.replaceAll("/+$", "").equalsIgnoreCase(normTarget)) {
                     currentWebView.loadUrl(url);

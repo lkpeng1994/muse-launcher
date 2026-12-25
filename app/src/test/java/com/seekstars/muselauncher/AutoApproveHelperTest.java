@@ -7,6 +7,14 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class AutoApproveHelperTest {
+    @Test public void onlyFullBackgroundMayApproveWhileNotificationsKeepPagesRunning() {
+        for (int level = 0; level <= 3; level++) {
+            assertEquals(level, AutoApproveHelper.effectiveLevel(level, true));
+            int background = AutoApproveHelper.effectiveLevel(level, false);
+            assertEquals(level == 3 ? 3 : 0, background);
+            assertEquals(level == 3, AutoApproveHelper.buildSyncScript(background).contains(".start(true)"));
+        }
+    }
 
     @Test
     public void buildSyncScript_levelsAreSafeAndIdempotent() {

@@ -195,7 +195,7 @@ Muse 聊天页左上角的圆圈只显示当前账号的剩余周额度。例如
 
 1. Tap **+** in the sidebar or drawer to create a new isolated account environment and open `muse.ai`.
 2. Tap ⚙️ on any account row to configure its avatar, name, proxy (`127.0.0.1:7890`, `http://user:pass@host:port`, `socks5://...`), tags, or pin a home screen shortcut.
-3. Open **Global Settings** at the bottom of the drawer to switch **Language** (`System` / `简体中文` / `English`), toggle theme, configure Auto-Approve (L0–L3), enable Task Board, pick a download folder, or check for updates.
+3. Open **Global Settings** at the bottom of the drawer to switch **Language** (`System` / `简体中文` / `English`), toggle theme, configure Auto-Approve (L0–L3), enable Task Board, pick a download folder, or manage system notifications.
 
 ### 🛠️ Build from Source
 

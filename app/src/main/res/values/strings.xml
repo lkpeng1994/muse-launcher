@@ -191,7 +191,7 @@
     <string name="gs_webrtc_unavailable">Page blocked because WebRTC could not be disabled. Update System WebView or turn off Disable WebRTC in Global Settings.</string>
     <string name="gs_task_board_title">Task Board (Cross-Account)</string>
     <string name="gs_task_board_sub_on">On · Aggregates running / needs-review / completed chats across accounts (tap a card to jump and dismiss)</string>
-    <string name="gs_task_board_sub_off">Off · Task probe script disabled; sidebar entry hidden</string>
+    <string name="gs_task_board_sub_off">Off · Sidebar entry hidden. Notifications can still track tasks.</string>
     <string name="gs_state_on">On</string>
     <string name="gs_state_off">Off</string>
     <string name="toast_auto_approve_off">Auto-Approve Assistant disabled</string>

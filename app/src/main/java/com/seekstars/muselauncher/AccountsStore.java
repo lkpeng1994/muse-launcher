@@ -491,7 +491,7 @@ public class AccountsStore {
     public synchronized void setSubscriptionActionId(String actionId) {
         if (actionId == null) return;
         String clean = actionId.trim();
-        if (clean.matches("^[0-9a-fA-F]{32,64}$") && !clean.equals(getSubscriptionActionId())) {
+        if (MergedPoolBridgeHelper.validSubscriptionActionId(clean) && !clean.equals(getSubscriptionActionId())) {
             prefs.putString(KEY_SUBSCRIPTION_ACTION_ID, clean);
         }
     }
