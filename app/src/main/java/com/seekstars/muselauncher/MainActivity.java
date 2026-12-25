@@ -992,6 +992,16 @@ public class MainActivity extends AppCompatActivity {
         if (gsBtnLangZh != null) gsBtnLangZh.setOnClickListener(langClick);
         if (gsBtnLangEn != null) gsBtnLangEn.setOnClickListener(langClick);
 
+        androidx.appcompat.widget.SwitchCompat blockWebRtc = content.findViewById(R.id.gsBlockWebRtc);
+        blockWebRtc.setChecked(store.isWebRtcBlocked());
+        blockWebRtc.setOnCheckedChangeListener((button, blocked) -> {
+            if (blocked == store.isWebRtcBlocked()) return;
+            store.setWebRtcBlocked(blocked);
+            // 已加载的文档可能保留原构造器或活动连接。重建全部页面，保留账号 Profile。
+            dialog.dismiss();
+            recreate();
+        });
+
         // 同步自动审批分级
         final boolean[] suppress = { true };
         int checkId = autoApproveLevel == AutoApproveHelper.LEVEL_FULL_BACKGROUND ? R.id.gsRbL3
@@ -1880,6 +1890,12 @@ public class MainActivity extends AppCompatActivity {
             return null;
         }
 
+        if (!WebRtcPolicy.install(wv, store.isWebRtcBlocked())) {
+            wv.destroy();
+            toast(getString(R.string.gs_webrtc_unavailable));
+            return null;
+        }
+
         // 允许第三方 Cookie（muse.ai 空间 iframe 托管在 *.metaaiusercontent.com，默认禁用三方 Cookie 会导致空间打不开）
         try {
             Profile p = profileStore.getProfile(profileName(a.id));
@@ -1919,6 +1935,11 @@ public class MainActivity extends AppCompatActivity {
             WebViewCompat.setProfile(child, profileName(accountId));
         } catch (Exception e) {
             child.destroy();
+            return false;
+        }
+        if (!WebRtcPolicy.install(child, store.isWebRtcBlocked())) {
+            child.destroy();
+            toast(getString(R.string.gs_webrtc_unavailable));
             return false;
         }
         transientPopups.add(child);
